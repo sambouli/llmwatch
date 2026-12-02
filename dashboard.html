@@ -135,7 +135,11 @@ function fmtTick(ts, span){
   return d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit',hour12:false});
 }
 
-/* ---------- chart ---------- */
+/* ---------- chart ----------
+   Everything is drawn from a precomputed per-series point list that carries
+   screen-space x/y for every stored timestamp. The hover overlay reuses the
+   SAME lists, so the dot sits exactly on the line, and it clamps inside the
+   plot box instead of running off the canvas edge. */
 const PALETTE = ['#58a6ff','#3fb950','#f85149','#d2a8ff','#f0883e','#39c5cf','#db61a2','#7ee787','#ffa657','#a5d6ff'];
 
 // t0 is quantised to a tick so the axis labels sit still: with a raw
@@ -151,21 +155,34 @@ function windowStart(){
   return Math.floor((Date.now()-rangeMs)/step)*step;
 }
 
+// one point per pixel column, carrying that column's max value and its x
+function bucketPts(pts, width){
+  const out=[];
+  let cur=null, curCol=-1;
+  for (const p of pts){
+    const col=Math.round(p.x*100/width);       // sub-pixel column key
+    if (col!==curCol){ if (cur) out.push(cur); cur={x:p.x,y:p.y,v:p.v}; curCol=col; }
+    else if (p.y < cur.y) { cur.y=p.y; cur.v=p.v; cur.x=p.x; }   // smaller y = higher value
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 function drawChart(cv, seriesList, fmt){
   const ctx = cv.getContext('2d');
   const dpr = devicePixelRatio||1;
   const cssW = cv.clientWidth, cssH = cv.clientHeight;
   if (!cssW || !cssH) return;
   const W = cv.width = Math.round(cssW*dpr), H = cv.height = Math.round(cssH*dpr);
-  const padL = 58*dpr, padR = 8*dpr, padT = 6*dpr, padB = 16*dpr;
+  const padL = 62*dpr, padR = 10*dpr, padT = 6*dpr, padB = 16*dpr;
   ctx.clearRect(0,0,W,H);
-  const t0 = windowStart();
-  const t1 = t0 + rangeMs;
+  const t0 = windowStart(), t1 = t0 + rangeMs;
 
   let lo=Infinity, hi=-Infinity, any=false;
   for (const s of seriesList){
     if (s.hidden) continue;
     for (let i=0;i<s.ts.length;i++){
+      if (s.ts[i] < t0) continue;               // outside the window: not plotted
       const v=s.values[i];
       if (v===null||isNaN(v)) continue;
       any=true;
@@ -176,100 +193,135 @@ function drawChart(cv, seriesList, fmt){
     ctx.fillText('no data in range', padL, H/2); return; }
   if (lo===hi){ const pad=Math.max(Math.abs(lo)*0.1,1); lo-=pad; hi+=pad; }
   else { const padY=(hi-lo)*0.08; lo-=padY; hi+=padY; }
-  const X=ts=>padL+(ts-t0)/rangeMs*(W-padL-padR);
-  const Y=v=>H-padB-(v-lo)/(hi-lo)*(H-padT-padB);
-  cv._plot = {t0, t1, lo, hi, padL, padR, padT, padB, W, H};
+
+  const plotW = Math.max(1, W-padL-padR), plotH = Math.max(1, H-padT-padB);
+  const X=ts=>padL+(ts-t0)/rangeMs*plotW;
+  const Y=v=>H-padB-(v-lo)/(hi-lo)*plotH;
+  cv._plot = {t0, t1, lo, hi, padL, padR, padT, padB, W, H,
+              x0:padL, x1:W-padR, y0:padT, y1:H-padB};
 
   ctx.strokeStyle='#21262d'; ctx.fillStyle='#8b949e';
   ctx.font=(10*dpr)+'px monospace'; ctx.lineWidth=1;
-  const ySteps=3;
-  for (let i=0;i<=ySteps;i++){
-    const v=lo+(hi-lo)*i/ySteps, y=Y(v);
+  for (let i=0;i<=3;i++){
+    const v=lo+(hi-lo)*i/3, y=Y(v);
     ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(W-padR,y); ctx.stroke();
     ctx.textAlign='right'; ctx.textBaseline='middle';
     ctx.fillText(fmt(v), padL-6*dpr, y);
   }
-  const xSteps=4;
-  ctx.textAlign='center'; ctx.textBaseline='top';
-  for (let i=0;i<=xSteps;i++){
-    const ts=t0+rangeMs*i/xSteps, x=X(ts);
+  for (let i=0;i<=4;i++){
+    const ts=t0+rangeMs*i/4, x=X(ts);
     ctx.beginPath(); ctx.moveTo(x,padT); ctx.lineTo(x,H-padB); ctx.stroke();
+    // the first and last labels are anchored inside the canvas, never clipped
+    if (i===0){ ctx.textAlign='left'; } else if (i===4){ ctx.textAlign='right'; }
+    else { ctx.textAlign='center'; }
+    ctx.textBaseline='top';
     ctx.fillText(fmtTick(ts,rangeMs), x, H-padB+3*dpr);
   }
 
   const visible = seriesList.filter(z=>!z.hidden).length;
-  seriesList.forEach((s,si)=>{
-    if (s.hidden || s.ts.length<2) return;
-    const col=PALETTE[(s.ci!==undefined?s.ci:si)%PALETTE.length];
-    ctx.strokeStyle=col; ctx.lineWidth=1.5*dpr; ctx.beginPath();
-    let started=false, firstX=null, lastX=null;
+  for (const s of seriesList){
+    s.pts=[];                                   // screen points for the crosshair
+    if (s.hidden) continue;
     for (let i=0;i<s.ts.length;i++){
+      if (s.ts[i] < t0) continue;
       const v=s.values[i]; if (v===null||isNaN(v)) continue;
-      const x=X(s.ts[i]), y=Y(v);
-      if (!started){ ctx.moveTo(x,y); firstX=x; started=true; }
-      else ctx.lineTo(x,y);
-      lastX=x;
+      s.pts.push({x:X(s.ts[i]), y:Y(v), v});
     }
+    if (s.pts.length<2) continue;
+    const col=PALETTE[(s.ci!==undefined?s.ci:0)%PALETTE.length];
+    // Dense windows (24h of 15 s points) put several points on the same pixel
+    // column. Drawing every one of them aliases into vertical bands; keep one
+    // point per pixel column, the max of its group, so the line stays honest.
+    const pts = s.pts.length > plotW ? bucketPts(s.pts, plotW) : s.pts;
+    ctx.strokeStyle=col; ctx.lineWidth=1.5*dpr; ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i=1;i<pts.length;i++) ctx.lineTo(pts[i].x, pts[i].y);
     ctx.stroke();
-    if (started && visible===1){
-      ctx.fillStyle=col+'22'; ctx.lineTo(lastX,H-padB); ctx.lineTo(firstX,H-padB);
+    if (visible===1){
+      ctx.fillStyle=col+'22';
+      ctx.lineTo(s.pts[s.pts.length-1].x, H-padB);
+      ctx.lineTo(s.pts[0].x, H-padB);
       ctx.closePath(); ctx.fill();
     }
-  });
+  }
 }
 
-/* ---------- crosshair: works for mouse and finger ---------- */
+/* ---------- crosshair: works for mouse and finger ----------
+   The base chart is copied into a cache canvas once per draw; every hover
+   frame starts from that copy, so nothing accumulates. The readout box is
+   laid out inside the plot rectangle, so it can never be clipped. */
 function attachCrosshair(cv, seriesList, fmt){
   const ctx = cv.getContext('2d');
-  let cache=null;
-  function overlay(cx, cy){
-    if (!cache || cache.width!==cv.width){ cache=document.createElement('canvas'); }
-    cache.width=cv.width; cache.height=cv.height;
+  const cache = document.createElement('canvas');
+  function snapshot(){
+    cache.width = cv.width; cache.height = cv.height;
     cache.getContext('2d').drawImage(cv,0,0);
+  }
+  snapshot();
+
+  function overlay(cx, cy){
     const p = cv._plot; if (!p) return;
     const rect = cv.getBoundingClientRect();
     const dpr = devicePixelRatio||1;
     const mx = (cx-rect.left)*dpr, my=(cy-rect.top)*dpr;
     ctx.clearRect(0,0,cv.width,cv.height);
     ctx.drawImage(cache,0,0);
-    if (mx<p.padL || mx>p.W-p.padR) return;
-    const ts = p.t0 + (mx-p.padL)/(p.W-p.padL-p.padR)*(p.t1-p.t0);
+    if (mx<p.x0 || mx>p.x1) return;
+
+    const ts = p.t0 + (mx-p.x0)/(p.x1-p.x0)*(p.t1-p.t0);
     ctx.strokeStyle='rgba(139,148,158,.6)'; ctx.lineWidth=1; ctx.setLineDash([3*dpr,3*dpr]);
-    ctx.beginPath(); ctx.moveTo(mx,p.padT); ctx.lineTo(mx,p.H-p.padB); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(mx,p.y0); ctx.lineTo(mx,p.y1); ctx.stroke();
     ctx.setLineDash([]);
-    ctx.font=(10*dpr)+'px monospace';
+
+    // nearest point PER SERIES, by timestamp (not by pixel)
     const rows=[];
     for (const s of seriesList){
-      if (s.hidden || !s.ts.length) continue;
+      if (s.hidden || !s.pts || !s.pts.length) continue;
       let best=-1, bd=Infinity;
-      for (let i=0;i<s.ts.length;i++){
-        const dd=Math.abs(s.ts[i]-ts); if (dd<bd){bd=dd;best=i;}
+      for (let i=0;i<s.pts.length;i++){
+        const dd=Math.abs(s.pts[i].x-mx); if (dd<bd){bd=dd;best=i;}
       }
       if (best<0) continue;
+      const pt=s.pts[best];
       const col=PALETTE[(s.ci!==undefined?s.ci:0)%PALETTE.length];
-      const v=s.values[best]; if (v===null||isNaN(v)) continue;
-      const y=p.H-p.padB-(v-p.lo)/(p.hi-p.lo)*(p.H-p.padT-p.padB);
-      ctx.fillStyle=col; ctx.beginPath(); ctx.arc(mx,y,3*dpr,0,7); ctx.fill();
-      rows.push({label:s.label, value:fmt(v), col});
+      const y=Math.min(Math.max(pt.y,p.y0), p.y1);   // clamp: never draw outside
+      ctx.fillStyle=col; ctx.beginPath(); ctx.arc(pt.x,y,3*dpr,0,7); ctx.fill();
+      rows.push({label:s.label, value:fmt(pt.v), col});
     }
+    if (!rows.length) return;
+
     const timeStr=new Date(ts).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
     const lines=[timeStr, ...rows.map(r=>r.label+'  '+r.value)];
-    if (!lines.length) return;
-    const lh=12*dpr, bw=Math.max(...lines.map(t=>ctx.measureText(t).width))+12*dpr, bh=lines.length*lh+8*dpr;
-    let bx=mx+8*dpr; if (bx+bw>p.W-4) bx=mx-bw-8*dpr;
-    let by=p.padT+4*dpr; if (by+bh>p.H-4) by=p.H-4-bh;
-    ctx.fillStyle='rgba(22,27,34,.94)'; ctx.strokeStyle='#30363d';
+    const lh=12*dpr;
+    // cap the width so a long label list wraps nothing but stays inside
+    const maxW = p.x1-p.x0-8*dpr;
+    const bw=Math.min(maxW, Math.max(...lines.map(t=>ctx.measureText(t).width))+12*dpr);
+    const bh=lines.length*lh+8*dpr;
+    // left edge follows the cursor unless the box would leave the plot
+    let bx = mx+8*dpr;
+    if (bx+bw > p.x1-4*dpr) bx = Math.max(p.x0+4*dpr, mx-bw-8*dpr);
+    let by = p.y1-bh; if (by < p.y0+2*dpr) by = p.y0+2*dpr;
+    ctx.fillStyle='rgba(22,27,34,.95)'; ctx.strokeStyle='#30363d';
     ctx.fillRect(bx,by,bw,bh); ctx.strokeRect(bx,by,bw,bh);
     ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.save(); ctx.beginPath(); ctx.rect(bx,by,bw,bh); ctx.clip();   // text can never spill out
     lines.forEach((t,i)=>{
       ctx.fillStyle = i===0 ? '#8b949e' : rows[i-1].col;
       ctx.fillText(t, bx+6*dpr, by+4*dpr+i*lh);
     });
+    ctx.restore();
   }
+  function clear(){
+    ctx.clearRect(0,0,cv.width,cv.height);
+    ctx.drawImage(cache,0,0);
+  }
+  cv._recrosshair = snapshot;   // re-cache the base chart after a redraw
   cv.addEventListener('mousemove', ev=>overlay(ev.clientX, ev.clientY));
-  cv.addEventListener('mouseleave', ()=>{ if(cache){ ctx.clearRect(0,0,cv.width,cv.height); ctx.drawImage(cache,0,0); } });
+  cv.addEventListener('mouseleave', clear);
   cv.addEventListener('touchstart', ev=>{ const t=ev.touches[0]; if(t) overlay(t.clientX,t.clientY); }, {passive:true});
   cv.addEventListener('touchmove', ev=>{ const t=ev.touches[0]; if(t) overlay(t.clientX,t.clientY); }, {passive:true});
+  cv.addEventListener('touchend', clear, {passive:true});
+  cv.addEventListener('touchcancel', clear, {passive:true});
 }
 
 /* ---------- grouping: one card per (target, metric), all tag values overlaid ---------- */
@@ -474,6 +526,9 @@ function renderBody(grid, target, arr, filter){
       hidden: hidden.has(key+'\u0000'+labels[i]) || allZero(s),
     }));
     drawChart(cv,drawn,fmt);
+    // The 5 s refresh rebuilds every card while the mouse may be parked on a
+    // chart: the crosshair cache must be re-taken after EVERY draw, otherwise
+    // hovering paints the previous window's pixels (the "bug until reload").
     attachCrosshair(cv,drawn,fmt);
     // A single-line card already says its value on the y-axis; skip the
     // legend row that just reads "value 0.09".

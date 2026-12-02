@@ -417,10 +417,11 @@ func WindowedViews(in SnapshotWindow, target string, from, to int64) map[string]
 				view.TS, view.Values = ratioBuckets(sr.ts[lo:hi], sr.values[lo:hi],
 					nil, nil, width, b0, false)
 			case "magnitude":
-				// Size/count gauge: keep the bucket's largest value, not the
-				// mean. Averaging 1 GiB with 0 reads "512 MiB" for a disk that
-				// simply was not sampled yet.
-				view.TS, view.Values = maxBuckets(sr.ts[lo:hi], sr.values[lo:hi], width, b0)
+				// Size/count gauge: the LATEST observation per bucket, not the
+				// max (a max would hide the recycler reclaiming space and show
+				// a disk that never shrinks) and not the mean (averaging 1 GiB
+				// with 0 reads "512 MiB" for a disk not sampled yet).
+				view.TS, view.Values = lastBuckets(sr.ts[lo:hi], sr.values[lo:hi], width, b0)
 			default:
 				// Gauge: bucket mean. A sampled instantaneous value is a step
 				// function, so the mean over the bucket is the honest aggregate.
@@ -563,6 +564,27 @@ func countAt(cntTS []int64, cntVals []float64, t int64) float64 {
 // honest aggregate; a bucket holding a single sample is that sample.
 // maxBuckets keeps the largest observation in each bucket: the honest
 // aggregate for a size or token count that only moves upward.
+// lastBuckets keeps the newest observation in each bucket: the honest
+// aggregate for a size or a count of tokens, which moves in both directions
+// but is never meaningful averaged.
+func lastBuckets(ts []int64, vals []float64, width, b0 int64) ([]int64, []float64) {
+	outTS := make([]int64, 0, windowBuckets)
+	outVals := make([]float64, 0, windowBuckets)
+	last := int64(-1)
+	for i, t := range ts {
+		b := bucketIndex(t, width)
+		if b != last {
+			outTS = append(outTS, b0+(b-b0)*width)
+			outVals = append(outVals, vals[i])
+			last = b
+			continue
+		}
+		outVals[len(outVals)-1] = vals[i]
+	}
+	return outTS, outVals
+}
+
+// maxBuckets keeps the largest observation in each bucket.
 func maxBuckets(ts []int64, vals []float64, width, b0 int64) ([]int64, []float64) {
 	outTS := make([]int64, 0, windowBuckets)
 	outVals := make([]float64, 0, windowBuckets)

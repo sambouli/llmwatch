@@ -10,44 +10,67 @@
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--fg);
          font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
-  header { display:flex; align-items:center; gap:10px; padding:12px 20px;
+  header { display:flex; align-items:center; gap:10px; padding:10px 16px;
            border-bottom:1px solid var(--border); flex-wrap:wrap; position:sticky; top:0;
            background:var(--bg); z-index:5; }
-  header h1 { font-size:16px; margin:0 8px 0 0; letter-spacing:.5px; }
+  header h1 { font-size:15px; margin:0 4px 0 0; letter-spacing:.5px; }
   header .sub { color:var(--dim); font-size:11px; margin-left:auto; }
-  select,input[type=text],button { background:var(--panel); color:var(--fg); border:1px solid var(--border);
-          border-radius:6px; padding:4px 8px; font:inherit; }
+  input[type=text],button { background:var(--panel); color:var(--fg); border:1px solid var(--border);
+          border-radius:6px; padding:3px 8px; font:inherit; }
+  button { cursor:pointer; }
   button.cur { border-color:var(--accent); color:var(--accent); }
-  main { padding:14px 20px 60px; max-width:1500px; margin:0 auto; }
-  .targets { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
-  .chip { background:var(--panel); border:1px solid var(--border); border-radius:8px;
-          padding:8px 12px; min-width:200px; }
-  .chip .name { font-weight:700; }
-  .chip .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:6px; }
-  .up .dot{background:var(--green);} .down .dot{background:var(--red);}
-  .chip .meta { color:var(--dim); font-size:11px; margin-top:3px; white-space:pre-wrap; word-break:break-all;}
-  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(430px,1fr)); gap:14px; }
-  .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 12px 8px; }
-  .card h3 { margin:0 0 6px; font-size:12.5px; word-break:break-all; }
-  .card h3 .tgt { color:var(--dim); font-weight:400; }
-  canvas.plot { width:100%; height:150px; display:block; }
-  .legend { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:6px; font-size:11px; }
+  main { padding:10px 16px 60px; max-width:1500px; margin:0 auto; }
+
+  /* one section per engine; collapsed sections render nothing but the header */
+  section.engine { border:1px solid var(--border); border-radius:10px; margin-bottom:12px;
+          background:#11161d; }
+  section.engine > .head { display:flex; align-items:center; gap:8px; padding:8px 12px;
+          cursor:pointer; user-select:none; }
+  section.engine > .head .caret { color:var(--dim); width:12px; display:inline-block; }
+  section.engine > .head .name { font-weight:700; }
+  section.engine > .head .dot { display:inline-block; width:9px; height:9px; border-radius:50%; }
+  section.engine.up .dot { background:var(--green); }
+  section.engine.down .dot { background:var(--red); }
+  section.engine > .head .meta { color:var(--dim); font-size:11px; margin-left:auto;
+          text-align:right; white-space:normal; }
+  section.engine > .body { padding:0 12px 12px; }
+  section.engine.collapsed > .body { display:none; }
+  section.engine.collapsed > .head { opacity:.85; }
+
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(380px,1fr)); gap:10px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:8px 10px 6px; }
+  .card h3 { margin:0 0 4px; font-size:12px; word-break:break-all; display:flex;
+             justify-content:space-between; gap:8px; align-items:baseline; }
+  .card h3 .kind { color:var(--dim); font-weight:400; font-size:10px; margin-left:6px;
+                   text-transform:uppercase; letter-spacing:.5px; }
+  canvas.plot { width:100%; height:120px; display:block; touch-action:pan-y; }
+  .card { min-width:0; }
+  .legend { display:flex; flex-wrap:wrap; gap:2px 10px; margin-top:3px; font-size:11px;
+            max-height:3.6em; overflow-y:auto; }
   .legend .li { display:inline-flex; align-items:center; gap:5px; color:var(--dim); cursor:pointer; }
   .legend .li.off { opacity:.35; text-decoration:line-through; }
-  .legend .sw { width:10px; height:10px; border-radius:2px; display:inline-block; }
-  .empty { color:var(--dim); padding:30px 0; text-align:center; }
+  .legend .li b { color:var(--fg); font-weight:600; }
+  /* the value of a single-line card sits in the title, right-aligned */
+  .card h3 .now { color:var(--accent); font-weight:600; white-space:nowrap; font-size:12px; }
+  .legend .sw { width:9px; height:9px; border-radius:2px; display:inline-block; }
+  .empty { color:var(--dim); padding:20px 0; text-align:center; }
+  @media (max-width:600px){
+    main { padding:8px 8px 40px; }
+    .grid { grid-template-columns:1fr; }
+    canvas.plot { height:100px; }
+    section.engine > .head .meta { font-size:10px; }
+  }
 </style>
 </head>
 <body>
 <header>
   <h1>llmwatch</h1>
-  <input type="text" id="filter" placeholder="filter metrics…" size="20">
+  <input type="text" id="filter" placeholder="filter metrics…" size="14">
   <span id="ranges"></span>
   <span class="sub" id="clock">—</span>
 </header>
 <main>
-  <div class="targets" id="targets"></div>
-  <div class="grid" id="cards"><div class="empty">waiting for first scrape…</div></div>
+  <div id="engines"><div class="empty">waiting for first scrape…</div></div>
 </main>
 <script>
 'use strict';
@@ -55,34 +78,55 @@ const REFRESH_MS = 5000;
 const RANGES = [['1h',3600e3],['6h',216e5],['24h',864e5],['7d',6048e5],['30d',2592e6]];
 let rangeMs = 24*3600e3;
 
-/* ---------- formatting ---------- */
-// unit inference from metric name; first match wins
-const UNIT_RULES = [
-  [/_ms$/,                        v => fmtNum(v)+' ms'],
-  [/_seconds$/,                   v => v>=1 ? fmtNum(v)+' s' : fmtNum(v*1000)+' ms'],
-  [/(_bytes|size_bytes|vram_bytes)$/, v => fmtBytes(v)],
-  [/usd/,                         v => '$'+(Math.abs(v)<1 ? v.toFixed(4) : v.toFixed(2))],
-  [/(_rate$|hit_rate|usage_perc|share$)/, v => (v*100).toFixed(1)+' %'],
-  [/tok_per_sec/,                 v => fmtNum(v)+' tok/s'],
-];
-function makeFormatter(name){
-  for (const [re,f] of UNIT_RULES) if (re.test(name)) return f;
-  return v => fmtNum(v);
-}
+/* ---------- formatting ----------
+   Every value that reaches the screen is an instantaneous quantity: a rate,
+   a duration, or a gauge. Never a running total. */
 function fmtNum(v){
   if (v===null||v===undefined||isNaN(v)) return '–';
   const a=Math.abs(v);
   if (a>=1e9) return (v/1e9).toFixed(2)+'G';
   if (a>=1e6) return (v/1e6).toFixed(2)+'M';
   if (a>=1e3) return (v/1e3).toFixed(1)+'k';
-  if (a!==0 && a<0.01) return v.toExponential(1);
+  if (a!==0 && a<0.01) return v.toPrecision(2);
   if (Number.isInteger(v)) return String(v);
   return v.toFixed(a<10?2:1);
 }
 function fmtBytes(v){
+  if (v===null||v===undefined||isNaN(v)) return '–';
   const u=['B','KiB','MiB','GiB','TiB']; let i=0;
   while (Math.abs(v)>=1024 && i<u.length-1){ v/=1024; i++; }
   return (i===0?String(Math.round(v)):v.toFixed(1))+' '+u[i];
+}
+function fmtMs(ms){
+  if (ms===null||isNaN(ms)) return '–';
+  if (ms < 1) return ms.toPrecision(2)+' ms';
+  if (ms < 1000) return ms.toFixed(ms<10?2:0)+' ms';
+  if (ms < 60000) return (ms/1000).toFixed(2)+' s';
+  return (ms/60000).toFixed(1)+' min';
+}
+function fmtRate(v, name){
+  const per = rangeMs > 3*3600e3 && /_total$/.test(name) ? '/min' : '/s';
+  return fmtNum(per==='/s' ? v : v*60) + per;
+}
+// unit inference from metric name; first match wins
+const UNIT_RULES = [
+  [/_ms$/,                          (v,name) => fmtMs(v)],
+  [/_seconds$/,                     (v,name) => fmtMs(v*1000)],
+  [/(_bytes|size_bytes|vram_bytes)$/, (v,name) => fmtBytes(v)],
+  [/usd$/,                          (v,name) => '$'+(Math.abs(v)<1 ? v.toPrecision(3) : v.toFixed(2))],
+  [/_rate$/,                        (v,name) => (v*100).toFixed(1)+' %'],
+  [/usage_perc/,                    (v,name) => fmtNum(v)+' %'],
+  [/(_perc|_ratio|share)$/,         (v,name) => (v*100).toFixed(1)+' %'],
+  [/tok_per_sec/,                   (v,name) => fmtNum(v)+' tok/s'],
+  [/(_total|_count)$/,              (v,name) => fmtRate(v,name)],
+];
+function makeFormatter(name,kind){
+  // duration series keep their second unit whatever the name says; a bucket
+  // where no request finished has no mean duration, so it reads "no reqs"
+  if (kind==='duration') return v => fmtMs(v*1000);
+  if (/_count$/.test(name)) return v => (Math.abs(v)<1e-9 ? 'no reqs' : fmtNum(v)+' req/s');
+  for (const [re,f] of UNIT_RULES) if (re.test(name)) return v => f(v,name);
+  return v => fmtNum(v);
 }
 function fmtTick(ts, span){
   const d=new Date(ts);
@@ -91,61 +135,60 @@ function fmtTick(ts, span){
 }
 
 /* ---------- chart ---------- */
-function decimate(ts, values, maxPts){
-  if (ts.length<=maxPts) return {ts, values};
-  const bucket=ts.length/maxPts, ots=[], ovals=[];
-  for (let b=0;b<maxPts;b++){
-    let lo=Infinity, hi=-Infinity, loI=b*bucket, hiI=loI+bucket-1;
-    const i0=Math.floor(loI), i1=Math.min(Math.ceil(hiI), ts.length-1);
-    for (let i=i0;i<=i1;i++){ const v=values[i]; if(v<lo){lo=v;loI=i;} if(v>hi){hi=v;hiI=i;} }
-    // emit min then max in time order within the bucket
-    if (loI<=hiI){ ots.push(ts[loI]); ovals.push(lo); if(hi!==lo){ots.push(ts[hiI]); ovals.push(hi);} }
-    else { ots.push(ts[hiI]); ovals.push(hi); ots.push(ts[loI]); ovals.push(lo); }
-  }
-  return {ts:ots, values:ovals};
-}
-
 const PALETTE = ['#58a6ff','#3fb950','#f85149','#d2a8ff','#f0883e','#39c5cf','#db61a2','#7ee787','#ffa657','#a5d6ff'];
+
+// t0 is quantised to a tick so the axis labels sit still: with a raw
+// Date.now() every refresh shifts every gridline a pixel or two.
+function tickMs(){
+  if (rangeMs <= 6*3600e3) return 5*60e3;
+  if (rangeMs <= 24*3600e3) return 15*60e3;
+  if (rangeMs <= 7*864e5) return 2*3600e3;
+  return 6*3600e3;
+}
+function windowStart(){
+  const step=tickMs();
+  return Math.floor((Date.now()-rangeMs)/step)*step;
+}
 
 function drawChart(cv, seriesList, fmt){
   const ctx = cv.getContext('2d');
   const dpr = devicePixelRatio||1;
-  const W = cv.width = cv.clientWidth*dpr, H = cv.height = cv.clientHeight*dpr;
-  const padL = 56*dpr, padR = 8*dpr, padT = 8*dpr, padB = 18*dpr;
+  const cssW = cv.clientWidth, cssH = cv.clientHeight;
+  if (!cssW || !cssH) return;
+  const W = cv.width = Math.round(cssW*dpr), H = cv.height = Math.round(cssH*dpr);
+  const padL = 58*dpr, padR = 8*dpr, padT = 6*dpr, padB = 16*dpr;
   ctx.clearRect(0,0,W,H);
-  const now = Date.now();
-  const t0 = now - rangeMs;
+  const t0 = windowStart();
+  const t1 = t0 + rangeMs;
 
-  // y bounds over visible window
   let lo=Infinity, hi=-Infinity, any=false;
   for (const s of seriesList){
     if (s.hidden) continue;
     for (let i=0;i<s.ts.length;i++){
-      if (s.ts[i]<t0) continue;
-      const v=s.values[i]; any=true;
+      const v=s.values[i];
+      if (v===null||isNaN(v)) continue;
+      any=true;
       if (v<lo) lo=v; if (v>hi) hi=v;
     }
   }
   if (!any){ ctx.fillStyle='#8b949e'; ctx.font=(11*dpr)+'px monospace';
     ctx.fillText('no data in range', padL, H/2); return; }
-  if (lo===hi){ lo-=Math.max(Math.abs(lo)*0.1,1); hi+=Math.max(Math.abs(hi)*0.1,1); }
-  const padY=(hi-lo)*0.08; lo-=padY; hi+=padY;
+  if (lo===hi){ const pad=Math.max(Math.abs(lo)*0.1,1); lo-=pad; hi+=pad; }
+  else { const padY=(hi-lo)*0.08; lo-=padY; hi+=padY; }
   const X=ts=>padL+(ts-t0)/rangeMs*(W-padL-padR);
   const Y=v=>H-padB-(v-lo)/(hi-lo)*(H-padT-padB);
-  // remember the mapping so the crosshair overlay can invert it
-  cv._plot = {t0, lo, hi, padL, padR, padT, padB, W, H};
+  cv._plot = {t0, t1, lo, hi, padL, padR, padT, padB, W, H};
 
-  // grid + axes
   ctx.strokeStyle='#21262d'; ctx.fillStyle='#8b949e';
   ctx.font=(10*dpr)+'px monospace'; ctx.lineWidth=1;
-  const ySteps=4;
+  const ySteps=3;
   for (let i=0;i<=ySteps;i++){
     const v=lo+(hi-lo)*i/ySteps, y=Y(v);
     ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(W-padR,y); ctx.stroke();
     ctx.textAlign='right'; ctx.textBaseline='middle';
     ctx.fillText(fmt(v), padL-6*dpr, y);
   }
-  const xSteps=5;
+  const xSteps=4;
   ctx.textAlign='center'; ctx.textBaseline='top';
   for (let i=0;i<=xSteps;i++){
     const ts=t0+rangeMs*i/xSteps, x=X(ts);
@@ -153,23 +196,20 @@ function drawChart(cv, seriesList, fmt){
     ctx.fillText(fmtTick(ts,rangeMs), x, H-padB+3*dpr);
   }
 
-  // lines
   const visible = seriesList.filter(z=>!z.hidden).length;
   seriesList.forEach((s,si)=>{
     if (s.hidden || s.ts.length<2) return;
     const col=PALETTE[(s.ci!==undefined?s.ci:si)%PALETTE.length];
     ctx.strokeStyle=col; ctx.lineWidth=1.5*dpr; ctx.beginPath();
     let started=false, firstX=null, lastX=null;
-    const d = decimate(s.ts, s.values, 500);
-    for (let i=0;i<d.ts.length;i++){
-      if (d.ts[i]<t0) continue;
-      const x=X(d.ts[i]), y=Y(d.values[i]);
+    for (let i=0;i<s.ts.length;i++){
+      const v=s.values[i]; if (v===null||isNaN(v)) continue;
+      const x=X(s.ts[i]), y=Y(v);
       if (!started){ ctx.moveTo(x,y); firstX=x; started=true; }
       else ctx.lineTo(x,y);
       lastX=x;
     }
     ctx.stroke();
-    // fill under single-series charts only
     if (started && visible===1){
       ctx.fillStyle=col+'22'; ctx.lineTo(lastX,H-padB); ctx.lineTo(firstX,H-padB);
       ctx.closePath(); ctx.fill();
@@ -177,31 +217,25 @@ function drawChart(cv, seriesList, fmt){
   });
 }
 
-/* ---------- crosshair: project X (time) and Y (value) under the pointer ---------- */
-// The base chart is cached as an image right after drawing; the hover layer
-// composites it + crosshair, so moving the mouse never re-parses data.
+/* ---------- crosshair: works for mouse and finger ---------- */
 function attachCrosshair(cv, seriesList, fmt){
   const ctx = cv.getContext('2d');
-  const cache = document.createElement('canvas');
-  cache.width = cv.width; cache.height = cv.height;
-  cache.getContext('2d').drawImage(cv,0,0);
-
-  function overlay(ev){
+  let cache=null;
+  function overlay(cx, cy){
+    if (!cache || cache.width!==cv.width){ cache=document.createElement('canvas'); }
+    cache.width=cv.width; cache.height=cv.height;
+    cache.getContext('2d').drawImage(cv,0,0);
     const p = cv._plot; if (!p) return;
     const rect = cv.getBoundingClientRect();
     const dpr = devicePixelRatio||1;
-    const mx = (ev.clientX-rect.left)*dpr, my=(ev.clientY-rect.top)*dpr;
+    const mx = (cx-rect.left)*dpr, my=(cy-rect.top)*dpr;
     ctx.clearRect(0,0,cv.width,cv.height);
     ctx.drawImage(cache,0,0);
-    if (mx<p.padL || mx>p.W-p.padR || my<p.padT || my>p.H-p.padB) return;
-    const ts = p.t0 + (mx-p.padL)/(p.W-p.padL-p.padR)*rangeMs;
-    const val = p.lo + (p.H-p.padB-my)/(p.H-p.padT-p.padB)*(p.hi-p.lo);
-    // crosshair lines
+    if (mx<p.padL || mx>p.W-p.padR) return;
+    const ts = p.t0 + (mx-p.padL)/(p.W-p.padL-p.padR)*(p.t1-p.t0);
     ctx.strokeStyle='rgba(139,148,158,.6)'; ctx.lineWidth=1; ctx.setLineDash([3*dpr,3*dpr]);
     ctx.beginPath(); ctx.moveTo(mx,p.padT); ctx.lineTo(mx,p.H-p.padB); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(p.padL,my); ctx.lineTo(p.W-p.padR,my); ctx.stroke();
     ctx.setLineDash([]);
-    // marker dots on each visible series at the hovered time
     ctx.font=(10*dpr)+'px monospace';
     const rows=[];
     for (const s of seriesList){
@@ -210,20 +244,20 @@ function attachCrosshair(cv, seriesList, fmt){
       for (let i=0;i<s.ts.length;i++){
         const dd=Math.abs(s.ts[i]-ts); if (dd<bd){bd=dd;best=i;}
       }
-      if (best<0 || bd > rangeMs*0.05) continue;   // nearest point must be close-ish
+      if (best<0) continue;
       const col=PALETTE[(s.ci!==undefined?s.ci:0)%PALETTE.length];
-      const y=p.H-p.padB-(s.values[best]-p.lo)/(p.hi-p.lo)*(p.H-p.padT-p.padB);
+      const v=s.values[best]; if (v===null||isNaN(v)) continue;
+      const y=p.H-p.padB-(v-p.lo)/(p.hi-p.lo)*(p.H-p.padT-p.padB);
       ctx.fillStyle=col; ctx.beginPath(); ctx.arc(mx,y,3*dpr,0,7); ctx.fill();
-      rows.push({label:s.label, value:fmt(s.values[best]), col});
+      rows.push({label:s.label, value:fmt(v), col});
     }
-    // readout box: time + per-series values
-    const timeStr=new Date(ts).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+    const timeStr=new Date(ts).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
     const lines=[timeStr, ...rows.map(r=>r.label+'  '+r.value)];
+    if (!lines.length) return;
     const lh=12*dpr, bw=Math.max(...lines.map(t=>ctx.measureText(t).width))+12*dpr, bh=lines.length*lh+8*dpr;
-    let bx=mx+10*dpr, by=my+10*dpr;
-    if (bx+bw>p.W-4) bx=mx-bw-10*dpr;
-    if (by+bh>p.H-4) by=my-bh-10*dpr;
-    ctx.fillStyle='rgba(22,27,34,.92)'; ctx.strokeStyle='#30363d';
+    let bx=mx+8*dpr; if (bx+bw>p.W-4) bx=mx-bw-8*dpr;
+    let by=p.padT+4*dpr; if (by+bh>p.H-4) by=p.H-4-bh;
+    ctx.fillStyle='rgba(22,27,34,.94)'; ctx.strokeStyle='#30363d';
     ctx.fillRect(bx,by,bw,bh); ctx.strokeRect(bx,by,bw,bh);
     ctx.textAlign='left'; ctx.textBaseline='top';
     lines.forEach((t,i)=>{
@@ -231,71 +265,96 @@ function attachCrosshair(cv, seriesList, fmt){
       ctx.fillText(t, bx+6*dpr, by+4*dpr+i*lh);
     });
   }
-  cv.addEventListener('mousemove', overlay);
-  cv.addEventListener('mouseleave', ()=>{
-    ctx.clearRect(0,0,cv.width,cv.height); ctx.drawImage(cache,0,0);
-  });
+  cv.addEventListener('mousemove', ev=>overlay(ev.clientX, ev.clientY));
+  cv.addEventListener('mouseleave', ()=>{ if(cache){ ctx.clearRect(0,0,cv.width,cv.height); ctx.drawImage(cache,0,0); } });
+  cv.addEventListener('touchstart', ev=>{ const t=ev.touches[0]; if(t) overlay(t.clientX,t.clientY); }, {passive:true});
+  cv.addEventListener('touchmove', ev=>{ const t=ev.touches[0]; if(t) overlay(t.clientX,t.clientY); }, {passive:true});
 }
 
 /* ---------- grouping: one card per (target, metric), all tag values overlaid ---------- */
-function baseName(name){ return name.replace(/\{quantile=[^}]*\}$/,''); }
-function groupSeries(target, arr){
-  const groups = new Map();
-  for (const s of arr){
-    const key = target+'\u0000'+baseName(s.name);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(s);
-  }
-  return groups;
-}
+const QRE = /\{quantile=([^}]*)\}$/;
+function baseName(name){ return name.replace(QRE,''); }
 function seriesLabel(s){
   const parts=[];
-  if (s.labels) for (const [k,v] of Object.entries(s.labels)) parts.push(k+'='+v);
-  const q = s.name.match(/\{quantile=([^}]*)\}$/);
+  // ob sets provider == model for direct routes: pairing the two doubles
+  // every label and buys nothing, so only a genuinely different provider
+  // is shown.
+  if (s.labels) for (const [k,v] of Object.entries(s.labels)){
+    if (k==='provider' && v===s.labels.model) continue;
+    parts.push(k+'='+v);
+  }
+  const q = s.name.match(QRE);
   if (q) parts.push('p'+q[1].replace(/^0\./,''));
-  return parts.length?parts.join(' '):'value';
+  return parts.length?parts.map(v=>shortVal(v)).join(' '):'value';
+}
+// A line that is 0 at every point carries no information and clutters the
+// legend (ob exports a model with no traffic, a counter that never moved).
+function allZero(s){
+  for (const v of s.values) if (v!==null && v!==0 && !isNaN(v)) return false;
+  return s.values.length>0;
+}
+// long label lists never reach a legend
+function shortVal(v){
+  if (!v) return '';
+  const parts = v.split(' ');
+  return parts.length>3 ? parts.slice(0,3).join(' ')+' +'+(parts.length-3) : v;
 }
 
-/* ---------- render ---------- */
-const hidden = new Set();   // "groupKey\u0000label"
-const colorSlots = new Map(); // "groupKey\u0000label" -> palette index (stable across renders)
+/* ---------- view state, persisted across refreshes and reloads ---------- */
+const VS_KEY='llmwatch.viewstate2';
+const hidden = new Set();          // "groupKey\u0000label"
+const colorSlots = new Map();      // "groupKey\u0000label" -> palette index
+const expanded = new Set();        // engine names whose body is open
+const collapsed = new Set();       // engine names explicitly closed
+let lastState=null;
+
 function colorSlot(k){
   if (!colorSlots.has(k)) colorSlots.set(k, colorSlots.size);
   return colorSlots.get(k);
 }
-let lastState=null;
+function isOpen(name){ return expanded.has(name) && !collapsed.has(name); }
 
-// Scroll preservation: the 5 s refresh rebuilds the grid, and reloads land at
-// the top. Remember where we were by anchoring to the card under the viewport
-// top (cards shift as data changes, absolute px drifts), plus the filter and
-// range so a manual F5 restores everything via sessionStorage.
+// Scroll preservation: the refresh rebuilds the DOM. Anchor on the engine
+// header nearest the viewport top (section heights change as data arrives,
+// absolute px drift).
 function captureAnchor(){
-  const cards=[...document.querySelectorAll('#cards .card')];
-  let anchorIdx=-1, frac=0;
-  for (let i=0;i<cards.length;i++){
-    const r=cards[i].getBoundingClientRect();
-    if (r.bottom > 60){ anchorIdx=i; frac=(r.top-60)/Math.max(r.height,1); break; }
+  const heads=[...document.querySelectorAll('#engines section.engine > .head')];
+  let name=null, off=0;
+  for (const h of heads){
+    const r=h.getBoundingClientRect();
+    if (r.bottom > 48){ name=h.parentElement.dataset.name; off=r.top-48; break; }
   }
-  return {anchorIdx, frac, y:window.scrollY,
-          filter:document.getElementById('filter').value, rangeMs};
+  return {name, off, y:window.scrollY,
+          filter:document.getElementById('filter').value, rangeMs,
+          expanded:[...expanded], collapsed:[...collapsed], hidden:[...hidden]};
 }
 function restoreScroll(a){
-  const cards=[...document.querySelectorAll('#cards .card')];
   let y=a.y;
-  if (a.anchorIdx>=0 && a.anchorIdx<cards.length){
-    // align the anchored card's top with the viewport top (60px header offset)
-    const r=cards[a.anchorIdx].getBoundingClientRect();
-    y=window.scrollY + r.top - 60;
+  if (a.name){
+    const sec=[...document.querySelectorAll('#engines section.engine')]
+      .find(s=>s.dataset.name===a.name);
+    if (sec){
+      const r=sec.getBoundingClientRect();
+      y=window.scrollY + r.top - 48 - (a.off||0);
+    }
   }
   window.scrollTo(0, Math.max(0,y));
 }
 
 async function tick(){
+  // Only open sections are fetched: a phone does not pay for every engine's
+  // history every 5 s. Collapsed engines cost nothing.
+  const targets=[...expanded].filter(n=>!collapsed.has(n));
+  const qs='range='+Math.round(rangeMs/1000)+'s';
+  const urls = targets.length
+    ? targets.map(t=>'/api/state?'+qs+'&target='+encodeURIComponent(t))
+    : ['/api/state?'+qs];
   try {
-    // ask only for the window on screen; the full 30-day history is far too
-    // big to serialize and parse every 5 s
-    const r = await fetch('/api/state?range='+Math.round(rangeMs/1000)+'s',{cache:'no-store'});
-    lastState = await r.json();
+    const rs = await Promise.all(urls.map(u=>fetch(u,{cache:'no-store'})));
+    const parts = await Promise.all(rs.map(r=>r.json()));
+    const merged = {targets: parts[0].targets||[], series:{}};
+    for (const p of parts) for (const k of Object.keys(p.series||{})) merged.series[k]=p.series[k];
+    lastState = merged;
     document.getElementById('clock').textContent =
       'updated '+new Date().toLocaleTimeString()+' · refresh '+(REFRESH_MS/1000)+'s';
   } catch(e){
@@ -309,97 +368,155 @@ function render(){
   if (!lastState) return;
   const anchor=captureAnchor();
   const data=lastState;
-  const tEl=document.getElementById('targets');
-  tEl.innerHTML='';
-  for (const t of (data.targets||[])){
-    const d=document.createElement('div');
-    d.className='chip '+(t.up?'up':'down');
-    const info=t.info?Object.entries(t.info).map(([k,v])=>`${k}: ${v}`).join('\n'):'';
-    d.innerHTML=`<span class="dot"></span><span class="name">${esc(t.name)}</span>
-      <div class="meta">${esc(t.kind)} · ${t.series} series · ${t.duration_ms}ms${t.up?'':'<br>'+esc(t.error||'down')}</div>
-      ${info?`<div class="meta">${esc(info)}</div>`:''}`;
-    tEl.appendChild(d);
-  }
-
-  const filter=document.getElementById('filter').value.toLowerCase();
-  const cEl=document.getElementById('cards');
-  cEl.innerHTML='';
-  let shown=0;
   const series=data.series||{};
-  for (const target of Object.keys(series).sort()){
-    const groups=groupSeries(target, series[target]);
-    for (const [key,list] of [...groups.entries()].sort((a,b)=>a[0].localeCompare(b[0]))){
-      const [tgt,name]=key.split('\u0000');
-      const labels=list.map(seriesLabel);
-      const hit = !filter || (tgt+' '+name).toLowerCase().includes(filter)
-                       || labels.some(l=>l.toLowerCase().includes(filter));
-      if (!hit) continue;
-      const fmt=makeFormatter(name);
-      const card=document.createElement('div');
-      card.className='card';
-      card.innerHTML=`<h3><span class="tgt">${esc(tgt)} /</span> ${esc(name)}</h3><canvas class="plot"></canvas><div class="legend"></div>`;
-      cEl.appendChild(card);
-      const cv=card.querySelector('canvas'), lg=card.querySelector('.legend');
-      const drawn=list.map((s,i)=>({
-        ts:s.ts, values:s.values, label:labels[i],
-        ci: colorSlot(key+'\u0000'+labels[i]),
-        hidden: hidden.has(key+'\u0000'+labels[i]),
-      }));
-      drawChart(cv,drawn,fmt);
-      attachCrosshair(cv,drawn,fmt);
-      list.forEach((s,i)=>{
-        const li=document.createElement('span');
-        li.className='li'+(drawn[i].hidden?' off':'');
-        li.innerHTML=`<span class="sw" style="background:${PALETTE[drawn[i].ci%PALETTE.length]}"></span>${esc(drawn[i].label)} <b style="color:var(--fg)">${fmt(s.last)}</b>`;
-        li.onclick=()=>{ const k=key+'\u0000'+drawn[i].label; hidden.has(k)?hidden.delete(k):hidden.add(k); render(); };
-        lg.appendChild(li);
-      });
-      shown++;
+  const wrap=document.getElementById('engines');
+  const filter=document.getElementById('filter').value.toLowerCase();
+  const existing=new Map([...wrap.querySelectorAll('section.engine')].map(s=>[s.dataset.name,s]));
+  const names=(data.targets||[]).map(t=>t.name).sort();
+  let anyShown=false;
+
+  for (const t of (data.targets||[])){
+    const name=t.name;
+    let sec=existing.get(name);
+    if (!sec){
+      sec=document.createElement('section');
+      sec.className='engine';
+      sec.dataset.name=name;
+      sec.innerHTML='<div class="head"><span class="caret"></span><span class="dot"></span>'+
+        '<span class="name"></span><span class="meta"></span></div><div class="body"><div class="grid"></div></div>';
+      sec.querySelector('.head').onclick=()=>{
+        if (isOpen(name)){ collapsed.add(name); expanded.delete(name); }
+        else { expanded.add(name); collapsed.delete(name); tick(); }
+        saveVS(); renderHead(sec,t);
+      };
+      wrap.appendChild(sec);
     }
+    renderHead(sec,t);
+    sec.classList.toggle('collapsed', !isOpen(name));
+    if (!isOpen(name)) continue;
+    renderBody(sec.querySelector('.grid'), name, series[name]||[], filter);
+    anyShown=true;
   }
-  if (!shown) cEl.innerHTML='<div class="empty">no series match</div>';
+  // stale sections for targets that disappeared from config
+  for (const [n,s] of existing) if (!names.includes(n)) s.remove();
+  if (!wrap.querySelector('section.engine')) wrap.innerHTML='<div class="empty">no targets</div>';
   restoreScroll(anchor);
 }
 
+function renderHead(sec,t){
+  const open=isOpen(t.name);
+  sec.classList.toggle('up', !!t.up);
+  sec.classList.toggle('down', !t.up);
+  const info=t.info?Object.entries(t.info).map(([k,v])=>k+': '+v).join(' · '):'';
+  const err=t.up?'':(t.error||'down');
+  sec.querySelector('.caret').textContent = open?'▾':'▸';
+  sec.querySelector('.name').textContent = t.name;
+  sec.querySelector('.meta').textContent =
+    (t.up?'up':'DOWN')+' · '+t.kind+' · '+t.series+' series · '+t.duration_ms+'ms'+
+    (err?' · '+err:'')+(info?' · '+info:'');
+}
+
+function renderBody(grid, target, arr, filter){
+  grid.innerHTML='';
+  const groups=new Map();
+  for (const s of arr){
+    const key=target+'\u0000'+baseName(s.name);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(s);
+  }
+  let shown=0;
+  for (const [key,list] of [...groups.entries()].sort((a,b)=>a[0].localeCompare(b[0]))){
+    const tgt=key.split('\u0000')[0], name=baseName(list[0].name);
+    const labels=list.map(seriesLabel);
+    const hit = !filter || (tgt+' '+name).toLowerCase().includes(filter)
+                     || labels.some(l=>l.toLowerCase().includes(filter));
+    if (!hit) continue;
+    const kind=list[0].kind||'gauge';
+    const fmt=makeFormatter(name,kind);
+    const single = list.length === 1;
+    const card=document.createElement('div');
+    card.className='card';
+    card.innerHTML='<h3><span class="nm">'+esc(name)+'<span class="kind">'+esc(kindLabel(kind))+
+                   '</span></span><span class="now"></span></h3>'+
+                   '<canvas class="plot"></canvas><div class="legend"></div>';
+    grid.appendChild(card);
+    const cv=card.querySelector('canvas'), lg=card.querySelector('.legend');
+    const drawn=list.map((s,i)=>({
+      ts:s.ts, values:s.values, label:labels[i], name:s.name,
+      ci: colorSlot(key+'\u0000'+labels[i]),
+      hidden: hidden.has(key+'\u0000'+labels[i]) || allZero(s),
+    }));
+    drawChart(cv,drawn,fmt);
+    attachCrosshair(cv,drawn,fmt);
+    // A single-line card already says its value on the y-axis; skip the
+    // legend row that just reads "value 0.09".
+    if (single){
+      const s=list[0];
+      const rate = s.last_rate!==undefined ? s.last_rate : s.last;
+      card.querySelector('.now').textContent = fmt(rate);
+    }
+    list.forEach((s,i)=>{
+      if (single) return;
+      const li=document.createElement('span');
+      const rate = s.last_rate!==undefined ? s.last_rate : s.last;
+      const zero = allZero(s);
+      li.className='li'+(drawn[i].hidden?' off':'');
+      li.title = zero ? 'flat at 0 in this window' : '';
+      li.innerHTML='<span class="sw" style="background:'+PALETTE[drawn[i].ci%PALETTE.length]+'"></span>'+
+        esc(drawn[i].label)+' <b>'+fmt(rate)+'</b>';
+      li.onclick=()=>{ const k=key+'\u0000'+drawn[i].label; hidden.has(k)?hidden.delete(k):hidden.add(k); saveVS(); render(); };
+      lg.appendChild(li);
+    });
+    shown++;
+  }
+  if (!shown) grid.innerHTML='<div class="empty">no series match</div>';
+}
+
+function kindLabel(kind){
+  return kind==='counter' ? 'rate' : kind==='duration' ? 'avg duration' : '';
+}
 function esc(s){ return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
-/* ---------- range buttons ---------- */
+/* ---------- toolbar ---------- */
 const rangesEl=document.getElementById('ranges');
 for (const [lbl,ms] of RANGES){
   const b=document.createElement('button');
-  b.textContent=lbl; b.className = ms===rangeMs?'cur':'';
-  b.onclick=()=>{ rangeMs=ms;
-    for (const x of rangesEl.children) x.classList.remove('cur');
-    b.classList.add('cur'); tick(); };
+  b.textContent=lbl;
+  b.onclick=()=>{ rangeMs=ms; syncRanges(); saveVS(); tick(); };
   rangesEl.appendChild(b);
 }
-
+function syncRanges(){
+  [...rangesEl.children].forEach((b,i)=>b.classList.toggle('cur', RANGES[i][1]===rangeMs));
+}
 document.getElementById('filter').addEventListener('input', render);
-window.addEventListener('resize', ()=>render());
+let rz=null;
+window.addEventListener('resize', ()=>{ clearTimeout(rz); rz=setTimeout(render,150); });
 
-// persist view state across manual reloads (F5): scroll, filter, range
-const VS_KEY='llmwatch.viewstate';
+function saveVS(){
+  try{ sessionStorage.setItem(VS_KEY, JSON.stringify(captureAnchor())); }catch(e){}
+}
+// restore everything once, before the first fetch
 try {
   const saved=JSON.parse(sessionStorage.getItem(VS_KEY)||'null');
   if (saved){
     if (typeof saved.filter==='string') document.getElementById('filter').value=saved.filter;
-    if (typeof saved.rangeMs==='number'){
-      rangeMs=saved.rangeMs;
-      RANGES.forEach(([lbl,ms],i)=>{
-        const b=rangesEl.children[i]; if(!b) return;
-        b.classList.toggle('cur', ms===rangeMs);
-      });
-    }
-    window._vsAnchor={anchorIdx:saved.anchorIdx??-1, frac:saved.frac??0, y:saved.y??0};
+    if (typeof saved.rangeMs==='number') rangeMs=saved.rangeMs;
+    (saved.expanded||[]).forEach(n=>expanded.add(n));
+    (saved.collapsed||[]).forEach(n=>collapsed.add(n));
+    (saved.hidden||[]).forEach(k=>hidden.add(k));
+    window._vsAnchor=saved;
   }
 } catch(e){ /* corrupt state, ignore */ }
-setInterval(()=>{ try{ sessionStorage.setItem(VS_KEY, JSON.stringify(captureAnchor())); }catch(e){} }, 2000);
-if (window._vsAnchor){
-  // after first data render, jump to the saved anchor once
-  const origRender=render;
-  render=function(){ origRender();
-    if (window._vsAnchor){ const a=window._vsAnchor; window._vsAnchor=null; restoreScroll(a); } };
-}
+syncRanges();
+setInterval(saveVS, 2000);
+
+render = (function(orig){
+  return function(){
+    orig();
+    if (window._vsAnchor){ const a=window._vsAnchor; window._vsAnchor=null; restoreScroll(a); }
+  };
+})(render);
+
 tick();
 setInterval(tick, REFRESH_MS);
 </script>

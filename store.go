@@ -89,9 +89,7 @@ func seriesKey(target, name string, labels map[string]string) string {
 		b.WriteByte(',')
 	}
 	return b.String()
-}
-
-// AddSeries replaces the whole set for one scrape of one target. Counter-style
+} // AddSeries replaces the whole set for one scrape of one target. Counter-style
 // raw values are stored as-is; rate math happens at read time.
 func (s *Store) AddSeries(target string, samples []Sample) {
 	s.mu.Lock()
@@ -163,9 +161,18 @@ func (s *Store) addSeriesLocked(target string, samples []Sample, loading bool) {
 	for _, sm := range samples {
 		key := seriesKey(target, sm.Name, sm.Labels)
 		seen[key] = true
+		// Replace the whole set for one scrape of one target. Counter-style
+		// raw values are stored as-is; rate math happens at read time.
 		sr := s.series[key]
 		if sr == nil {
-			sr = &series{name: sm.Name, labels: sm.Labels}
+			// Copy the labels: the caller may reuse its map across scrapes,
+			// and a series keyed on a mutated map stops matching its own
+			// duration partner (_sum/_count) forever.
+			lb := make(map[string]string, len(sm.Labels))
+			for k, v := range sm.Labels {
+				lb[k] = v
+			}
+			sr = &series{name: sm.Name, labels: lb}
 			s.series[key] = sr
 		}
 		if n := len(sr.ts); n > 0 {
@@ -239,15 +246,63 @@ type SeriesView struct {
 	Values []float64         `json:"values"`
 	Last   float64           `json:"last"`
 	LastTS int64             `json:"last_ts"`
-	PerSec float64           `json:"per_sec,omitempty"` // counter rate over the window
+	// kind tells the dashboard how to read the line: "counter" (raw is a
+	// running total; the line is the per-bucket rate), "duration" (_sum/_count
+	// pairs, per-bucket mean), or "gauge" (per-bucket mean of raw).
+	Kind string `json:"kind,omitempty"`
+	// LastRate is the rate/duration/gauge value at LastTS in the same unit
+	// as Values — the number a human wants to see, never the running total.
+	LastRate float64 `json:"last_rate"`
+	// PerSec is the rate of the newest point vs the one before it (only for
+	// counters; 0 otherwise).
+	PerSec float64 `json:"per_sec,omitempty"`
+}
+
+// windowBuckets is the number of points a window is reduced to: enough to
+// read the trend, few enough that every chart is redrawn every refresh
+// without a decimation pass.
+const windowBuckets = 60
+
+// durationPair maps a histogram's _sum to its _count for mean-of-duration
+// series. Both families are scraped together, so the count is always there.
+var durationPair = map[string]string{
+	"tensorfold_request_latency_seconds_sum":     "tensorfold_request_latency_seconds_count",
+	"tensorfold_request_decode_seconds_sum":      "tensorfold_request_decode_seconds_count",
+	"tensorfold_time_to_first_token_seconds_sum": "tensorfold_time_to_first_token_seconds_count",
+}
+
+// durationKind marks a series as a duration mean (a _sum paired with a
+// _count). It is never meaningful as a raw accumulation.
+func durationKind(name string) bool {
+	_, ok := durationPair[name]
+	return ok || strings.HasSuffix(name, "_seconds_sum")
+}
+
+// seriesKind labels the series for the dashboard.
+func seriesKind(name string) string {
+	switch {
+	case durationKind(name):
+		return "duration"
+	case isCounter(name):
+		return "counter"
+	}
+	return "gauge"
 }
 
 // Windowed returns series for a target (all targets when target=="") limited
-// to [from, to] in UnixMilli. Binary search + copy, so the dashboard never
-// needs to serialize the full history.
+// to [from, to] in UnixMilli, reduced to windowBuckets points.
+//
+// The reduction is the whole point: a running total is not a chart. Counters
+// become a per-bucket rate (Δ/Δt), _sum/_count pairs become the mean duration
+// of that bucket, gauges become the bucket mean. Every point is therefore an
+// instantaneous quantity a human can read, and the y-axis never drifts
+// upward on refresh the way a cumulative counter does.
 func (s *Store) Windowed(target string, from, to int64) map[string][]SeriesView {
 	if now := time.Now().UnixMilli(); to > now {
 		to = now
+	}
+	if to <= from {
+		return map[string][]SeriesView{}
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -256,6 +311,18 @@ func (s *Store) Windowed(target string, from, to int64) map[string][]SeriesView 
 	if target != "" {
 		prefix = target + "|"
 	}
+	// Buckets are aligned to absolute time (ts/width), not to the window
+	// start: an instant always lands in the same bucket, and the timestamps
+	// the client is given are the bucket starts, so the line does not creep
+	// on refresh. Snap the width to a human duration first, otherwise the
+	// 1-2% drift of a raw division keeps re-cutting every edge.
+	width := snapBucketMs((to - from) / windowBuckets)
+	if width < 8 {
+		// Very short windows: never bucket finer than one scrape interval,
+		// otherwise consecutive scrapes collapse into one bucket.
+		width = 8
+	}
+	b0 := bucketIndex(from, width)
 	for key, sr := range s.series {
 		if prefix != "" && !strings.HasPrefix(key, prefix) {
 			continue
@@ -265,8 +332,8 @@ func (s *Store) Windowed(target string, from, to int64) map[string][]SeriesView 
 			continue
 		}
 		tgt := key[:strings.IndexByte(key, '|')]
-		// Carry in the last point at or before `from` so the line reaches the
-		// left edge of the chart.
+		// Carry in the last point at or before `from` so a counter's first
+		// bucket still has a left edge to difference against.
 		lo := sort.Search(n, func(i int) bool { return sr.ts[i] > from })
 		if lo > 0 {
 			lo--
@@ -280,15 +347,183 @@ func (s *Store) Windowed(target string, from, to int64) map[string][]SeriesView 
 			Labels: sr.labels,
 			Last:   sr.values[n-1],
 			LastTS: sr.ts[n-1],
-			TS:     append([]int64(nil), sr.ts[lo:hi]...),
-			Values: append([]float64(nil), sr.values[lo:hi]...),
+			Kind:   seriesKind(sr.name),
 		}
-		if dt := view.TS[len(view.TS)-1] - view.TS[0]; dt > 0 && isCounter(sr.name) {
-			view.PerSec = (view.Values[len(view.Values)-1] - view.Values[0]) / (float64(dt) / 1000)
+		switch view.Kind {
+		case "duration":
+			// Mean duration per bucket: (Σ_sum/Σ_count) over the bucket. Both
+			// halves are monotonic, so the pair is a proper ratio — sum alone
+			// is a number nobody can read.
+			cntName, ok := durationPair[sr.name]
+			if !ok {
+				cntName = strings.TrimSuffix(sr.name, "_sum") + "_count"
+			}
+			cnt, ok := s.series[seriesKey(tgt, cntName, sr.labels)]
+			if !ok || len(cnt.ts) == 0 {
+				continue
+			}
+			ts, vals := ratioBuckets(sr.ts[lo:hi], sr.values[lo:hi], cnt.ts, cnt.values, width, b0, true)
+			view.TS, view.Values = ts, vals
+		case "counter":
+			ts, vals := ratioBuckets(sr.ts[lo:hi], sr.values[lo:hi], nil, nil, width, b0, false)
+			view.TS, view.Values = ts, vals
+		default:
+			// Gauge: bucket mean. A sampled instantaneous value is a step
+			// function, so the mean over the bucket is the honest aggregate.
+			ts, vals := meanBuckets(sr.ts[lo:hi], sr.values[lo:hi], width, b0)
+			view.TS, view.Values = ts, vals
 		}
+		if len(view.Values) > 0 {
+			view.LastRate = view.Values[len(view.Values)-1]
+			if view.Kind == "counter" {
+				// A counter that has already been scraped before this window
+				// but not inside it (engine restarted, target came back) has
+				// no in-window bucket: report its newest observed delta
+				// rather than the last bucket of the window, which would be 0.
+				tail := sr.ts[n-1]
+				if tail > to && n > 1 && sr.ts[n-2] > 0 {
+					dt := float64(tail-sr.ts[n-2]) / 1000
+					if dt > 0 {
+						dv := sr.values[n-1] - sr.values[n-2]
+						if dv < 0 {
+							dv = sr.values[n-1]
+						}
+						view.LastRate = dv / dt
+					}
+				}
+				if len(view.Values) > 1 {
+					view.PerSec = view.LastRate
+				}
+			}
+		}
+		// A counter whose newest point predates the newest bucket (restarted
+		// engine, stopped target) still reports its last rate.
 		out[tgt] = append(out[tgt], view)
 	}
 	return out
+}
+
+// snapBucketMs rounds a raw bucket width to a standard duration so bucket
+// edges stay put across scrapes and across the range buttons.
+func snapBucketMs(w int64) int64 {
+	steps := []int64{2_000, 5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000,
+		600_000, 900_000, 1_800_000, 3_600_000, 7_200_000, 14_400_000, 21_600_000, 43_200_000}
+	for _, st := range steps {
+		if w <= st {
+			return st
+		}
+	}
+	return steps[len(steps)-1]
+}
+
+// bucketIndex buckets an instant. Only buckets whose start is inside the
+// window are emitted: one starting before `from` would show a rate computed
+// against a point the user did not ask for.
+func bucketIndex(ts, width int64) int64 { return ts / width }
+
+// ratioBuckets turns a monotonic series (a counter, or a histogram _sum paired
+// with its _count) into per-bucket values: Δvalue/Δt seconds for a counter,
+// Δsum/Δcount seconds for a duration pair. Buckets with no increase are
+// skipped only for durations (a zero denominator means no requests finished,
+// not "instantaneous"); a counter flat over a bucket yields an honest 0.
+func ratioBuckets(ts []int64, vals []float64, cntTS []int64, cntVals []float64, width, b0 int64, isDuration bool) ([]int64, []float64) {
+	outTS := make([]int64, 0, windowBuckets)
+	outVals := make([]float64, 0, windowBuckets)
+	if len(ts) == 0 {
+		return outTS, outVals
+	}
+	last := map[int64]int{}
+	for i, t := range ts {
+		last[bucketIndex(t, width)] = i
+	}
+	order := make([]int64, 0, len(last))
+	for b := range last {
+		if b >= b0 {
+			order = append(order, b)
+		}
+	}
+	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
+	var prevV float64
+	var prevT int64
+	for k, b := range order {
+		i := last[b]
+		if k == 0 {
+			prevV, prevT = vals[i], ts[i]
+			continue
+		}
+		dt := float64(ts[i]-prevT) / 1000
+		if dt <= 0 {
+			prevV, prevT = vals[i], ts[i]
+			continue
+		}
+		dv := vals[i] - prevV
+		if isDuration {
+			dc := countAt(cntTS, cntVals, ts[i]) - countAt(cntTS, cntVals, prevT)
+			if dc <= 0 {
+				// No request finished in this bucket, so there is no mean
+				// duration to report. A gap is not a zero.
+				prevV, prevT = vals[i], ts[i]
+				continue
+			}
+			outTS = append(outTS, b*width)
+			outVals = append(outVals, dv/dc)
+		} else {
+			if dv < 0 {
+				// Counter reset (engine restart): the drop is not negative
+				// traffic, the series restarted from zero.
+				dv = vals[i]
+			}
+			outTS = append(outTS, b*width)
+			outVals = append(outVals, dv/dt)
+		}
+		prevV, prevT = vals[i], ts[i]
+	}
+	return outTS, outVals
+}
+
+// countAt is the last _count value at or before t.
+func countAt(cntTS []int64, cntVals []float64, t int64) float64 {
+	i := sort.Search(len(cntTS), func(i int) bool { return cntTS[i] > t })
+	if i == 0 {
+		return 0
+	}
+	return cntVals[i-1]
+}
+
+// meanBuckets reduces a sampled gauge to one mean per bucket. A sampled
+// instantaneous value is a step function, so the mean over the bucket is the
+// honest aggregate; a bucket holding a single sample is that sample.
+func meanBuckets(ts []int64, vals []float64, width, b0 int64) ([]int64, []float64) {
+	type acc struct {
+		sum  float64
+		n    int
+		at   int64
+		buck int64
+	}
+	var cur *acc
+	outTS := make([]int64, 0, windowBuckets)
+	outVals := make([]float64, 0, windowBuckets)
+	flush := func() {
+		if cur != nil {
+			outTS = append(outTS, cur.at)
+			outVals = append(outVals, cur.sum/float64(cur.n))
+		}
+	}
+	for i, t := range ts {
+		b := bucketIndex(t, width)
+		if b < b0 {
+			continue
+		}
+		if cur == nil || cur.buck != b {
+			flush()
+			cur = &acc{buck: b}
+		}
+		cur.sum += vals[i]
+		cur.n++
+		cur.at = b * width
+	}
+	flush()
+	return outTS, outVals
 }
 
 // Snapshot returns every series (or every series of one target) with its full

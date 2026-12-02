@@ -97,6 +97,37 @@ func (s *Scheduler) loop(t Target) {
 	}
 }
 
+// mirroredFamilies are duplicate exports of one quantity under a second
+// name (TensorFold publishes tensorfold:* and a vLLM-compatible mirror of the
+// same counters). Plotting both doubles every card and makes the dashboard
+// unreadable; the canonical family is kept and the mirror is dropped.
+var mirroredFamilies = map[string]string{
+	"tensorfold_e2e_request_latency_seconds": "tensorfold_request_latency_seconds",
+	"tensorfold_request_decode_time_seconds": "tensorfold_request_decode_seconds",
+	"tensorfold_num_requests_running":        "tensorfold_requests_running",
+	"tensorfold_num_requests_waiting":        "tensorfold_requests_waiting",
+	"tensorfold_kv_cache_usage_perc":         "tensorfold_kv_cache_usage_ratio",
+	"tensorfold_mtp_drafted_total":           "tensorfold_spec_decode_num_draft_tokens_total",
+	"tensorfold_mtp_accepted_total":          "tensorfold_spec_decode_num_accepted_tokens_total",
+}
+
+func mirrored(name string) bool {
+	for suffix := range map[string]bool{"": true, "_sum": true, "_count": true} {
+		base := strings.TrimSuffix(name, suffix)
+		if _, ok := mirroredFamilies[base]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// isInfoFamily marks label-only families: one series per distinct label set,
+// re-scraped with the same value forever (vLLM's cache_config_info). They
+// carry no signal to graph and each engine restart forks a new blob.
+func isInfoFamily(name string) bool {
+	return strings.HasSuffix(name, "_info")
+}
+
 func (s *Scheduler) scrape(t Target) {
 	started := time.Now()
 	st := &TargetState{Name: t.Name, Kind: t.Kind, URL: t.URL, Labels: t.Labels, ScrapedAt: started}
@@ -106,9 +137,16 @@ func (s *Scheduler) scrape(t Target) {
 	st.Series = len(samples)
 	// The remote engine exports colon-namespaced families (tensorfold:*,
 	// vllm:*). Sanitize them so downstream storage/export sees valid names.
-	for i := range samples {
-		samples[i].Name = sanitizeName(samples[i].Name)
+	kept := samples[:0]
+	for _, sm := range samples {
+		name := sanitizeName(sm.Name)
+		if mirrored(name) || isInfoFamily(name) {
+			continue
+		}
+		sm.Name = name
+		kept = append(kept, sm)
 	}
+	samples = kept
 	if err != nil {
 		st.Up = false
 		st.Error = truncate(err.Error(), 300)
@@ -357,7 +395,10 @@ func (s *Scheduler) scrapeOB(t Target, st *TargetState) ([]Sample, error) {
 	g("ob_truncated_total", ptr(float64(stats.Finish.Truncated)))
 	g("ob_truncation_rate", stats.Finish.TruncationRate)
 	for _, m := range stats.Models {
-		lbl := map[string]string{"model": m.Model, "provider": m.Provider}
+		// Label with the model only: provider is the same string for every
+		// routing row, so pairing the two splits one time series into two
+		// identical lines. The per-model rate is what a reader wants.
+		lbl := map[string]string{"model": m.Model}
 		out = append(out,
 			Sample{TSMs: now, Name: "ob_model_requests_total", Labels: lbl, Value: float64(m.Requests)},
 			Sample{TSMs: now, Name: "ob_model_cost_usd_total", Labels: lbl, Value: m.CostUSD},
@@ -384,10 +425,20 @@ func (s *Scheduler) scrapeOB(t Target, st *TargetState) ([]Sample, error) {
 			if p.Exhausted {
 				out = append(out, Sample{TSMs: now, Name: "ob_provider_budget_exhausted",
 					Labels: map[string]string{"provider": p.Provider}, Value: 1})
+			} else {
+				// Emit 0, not: a gauge that only exists when exhausted makes a
+				// card disappear at the moment it recovers.
+				out = append(out, Sample{TSMs: now, Name: "ob_provider_budget_exhausted",
+					Labels: map[string]string{"provider": p.Provider}, Value: 0})
 			}
 		}
 		out = append(out, Sample{TSMs: now, Name: "ob_spend_usd_all_time", Value: total})
+		// Only models that actually spent money: /v1/spend lists every
+		// configured model, and a line at $0 for the other 60 is noise.
 		for _, m := range spend.Models {
+			if m.SpentUSD == 0 {
+				continue
+			}
 			out = append(out, Sample{TSMs: now, Name: "ob_model_spend_usd_all_time",
 				Labels: map[string]string{"model": m.Model}, Value: m.SpentUSD})
 		}

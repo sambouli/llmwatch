@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
+	"os"
 	"time"
 )
 
@@ -16,6 +18,9 @@ func (s *Scheduler) HandleState(store *Store) http.HandlerFunc {
 		// full retention; a 30-day window is tens of millions of points and
 		// would freeze both the encoder and the browser). No range = all.
 		now := time.Now().UnixMilli()
+		if os.Getenv("LLMWATCH_DEBUG_API") == "1" {
+			log.Printf("api: state %q range=%q", r.URL.Path, r.URL.Query().Get("range"))
+		}
 		var series map[string][]SeriesView
 		if q := r.URL.Query().Get("range"); q != "" {
 			if d, err := time.ParseDuration(q); err == nil && d > 0 {
@@ -24,6 +29,15 @@ func (s *Scheduler) HandleState(store *Store) http.HandlerFunc {
 		}
 		if series == nil {
 			series = store.Snapshot("")
+		}
+		// ?target=one-target narrows the feed so a phone fetches only the
+		// expanded sections instead of every engine's history every refresh.
+		if q := r.URL.Query().Get("target"); q != "" {
+			filtered := map[string][]SeriesView{}
+			if v, ok := series[q]; ok {
+				filtered[q] = v
+			}
+			series = filtered
 		}
 		resp := struct {
 			Targets []*TargetState          `json:"targets"`

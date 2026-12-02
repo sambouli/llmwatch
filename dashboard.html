@@ -54,6 +54,7 @@
   .card h3 .now { color:var(--accent); font-weight:600; white-space:nowrap; font-size:12px; }
   .legend .sw { width:9px; height:9px; border-radius:2px; display:inline-block; }
   .empty { color:var(--dim); padding:20px 0; text-align:center; }
+  .downnote { color:var(--red); font-size:11px; padding:2px 4px 8px; word-break:break-all; }
   @media (max-width:600px){
     main { padding:8px 8px 40px; }
     .grid { grid-template-columns:1fr; }
@@ -70,7 +71,7 @@
   <span class="sub" id="clock">—</span>
 </header>
 <main>
-  <div id="engines"><div class="empty">waiting for first scrape…</div></div>
+  <div id="engines"><div class="empty">loading…</div></div>
 </main>
 <script>
 'use strict';
@@ -394,6 +395,16 @@ function render(){
     renderHead(sec,t);
     sec.classList.toggle('collapsed', !isOpen(name));
     if (!isOpen(name)) continue;
+    const body=sec.querySelector('.body');
+    let note=body.querySelector('.downnote');
+    if (!t.up && !note){
+      note=document.createElement('div');
+      note.className='downnote';
+      body.insertBefore(note, body.firstChild);
+    } else if (t.up && note){
+      note.remove();
+    }
+    if (note) note.textContent = sec.dataset.error || 'target down';
     renderBody(sec.querySelector('.grid'), name, series[name]||[], filter);
     anyShown=true;
   }
@@ -413,17 +424,23 @@ function render(){
   restoreScroll(anchor);
 }
 
+// Error text lives on the section node so renderBody (which only receives the
+// target's series) can still show it inside the open section.
 function renderHead(sec,t){
   const open=isOpen(t.name);
   sec.classList.toggle('up', !!t.up);
   sec.classList.toggle('down', !t.up);
   const info=t.info?Object.entries(t.info).map(([k,v])=>k+': '+v).join(' · '):'';
   const err=t.up?'':(t.error||'down');
+  sec.dataset.error = err;
   sec.querySelector('.caret').textContent = open?'▾':'▸';
   sec.querySelector('.name').textContent = t.name;
+  // Collapsed, a section header is a summary line: state, kind, series count
+  // and scrape time. The driver error belongs inside, where someone asking
+  // "why is this red?" has gone to look — not on the front page.
   sec.querySelector('.meta').textContent =
-    (t.up?'up':'DOWN')+' · '+t.kind+' · '+t.series+' series · '+t.duration_ms+'ms'+
-    (err?' · '+err:'')+(info?' · '+info:'');
+    (t.up?'up':'DOWN')+' · '+t.kind+' · '+(t.up?t.series+' series · ':'')+t.duration_ms+'ms';
+  sec.querySelector('.meta').title = err || '';
 }
 
 function renderBody(grid, target, arr, filter){

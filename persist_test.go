@@ -184,12 +184,12 @@ func TestPersistRoundTrip(t *testing.T) {
 	}
 	// two scrapes: gauge flat, counter climbing
 	p.writeBatch(persistJob{target: "eng", samples: []Sample{
-		{TS: now, Name: "gauge_a", Labels: map[string]string{"m": "x"}, Value: 5},
-		{TS: now, Name: "c_total", Value: 10},
+		{TSMs: now.UnixMilli(),  Name: "gauge_a", Labels: map[string]string{"m": "x"}, Value: 5},
+		{TSMs: now.UnixMilli(),  Name: "c_total", Value: 10},
 	}})
 	p.writeBatch(persistJob{target: "eng", samples: []Sample{
-		{TS: now.Add(15 * time.Second), Name: "gauge_a", Labels: map[string]string{"m": "x"}, Value: 5}, // dedup'd, ts advances
-		{TS: now.Add(15 * time.Second), Name: "c_total", Value: 20},                                     // kept
+		{TSMs: now.Add(15 * time.Second).UnixMilli(),  Name: "gauge_a", Labels: map[string]string{"m": "x"}, Value: 5}, // dedup'd, ts advances
+		{TSMs: now.Add(15 * time.Second).UnixMilli(),  Name: "c_total", Value: 20},                                     // kept
 	}})
 	p.Close()
 
@@ -226,9 +226,9 @@ func TestLoadHistoricalKeepsUnreachedSeries(t *testing.T) {
 	s := NewStore(Duration(time.Hour))
 	now := time.Now()
 	// A live scrape reports only 'a' — it marks everything else for dropping.
-	s.AddSeries("eng", []Sample{{TS: now, Name: "a", Value: 1}})
+	s.AddSeries("eng", []Sample{{TSMs: now.UnixMilli(),  Name: "a", Value: 1}})
 	// Replay then delivers 'b'; it must survive despite not being in the last scrape.
-	s.LoadHistorical("eng", []Sample{{TS: now.Add(-time.Minute), Name: "b", Value: 2}})
+	s.LoadHistorical("eng", []Sample{{TSMs: now.Add(-time.Minute).UnixMilli(),  Name: "b", Value: 2}})
 	snap := s.Snapshot("eng")
 	names := map[string]bool{}
 	for _, sv := range snap["eng"] {

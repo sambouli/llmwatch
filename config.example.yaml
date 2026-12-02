@@ -4,9 +4,9 @@
 
 listen: 0.0.0.0:8799          # dashboard + /metrics served here
 scrape_interval: 15s          # poll cadence for every target
-retention: 24h                # how far back samples are kept (memory + journal)
+retention: 720h               # how far back samples are kept (memory + journal)
 db: llmwatch.db                   # SQLite write-behind journal; history survives restarts
-ssh_key: ~/.ssh/lenosparky    # default key for ssh-tunnel targets
+ssh_key: ~/.ssh/sparky        # default key for ssh-tunnel targets
 
 targets:
   # vLLM on the Spark ("qfn" = qwen3.8-flash-next). The metrics port is not
@@ -14,14 +14,14 @@ targets:
   - name: sparky-vllm
     kind: prometheus
     url: http://127.0.0.1:8009/metrics
-    via_ssh: lenosparky       # ssh alias; `ssh -N -L <local>:127.0.0.1:8009 lenosparky`
+    via_ssh: sparky           # ssh alias; `ssh -N -L <local>:127.0.0.1:8009 sparky`
     labels: {host: sparky}
 
   # Ollama on the Spark. NOTE: ollama 0.40.5 has no /metrics endpoint; it only
   # answers /api/tags + /api/ps. Keep it as a liveness/models probe.
   - name: sparky-ollama
     kind: ollama
-    url: http://192.168.42.218:8003
+    url: http://sparky.pourix.com:8003   # DNS name: the Sparks are DHCP on Wi-Fi
     labels: {host: sparky}
 
   # OpenBrouter. It exposes no Prometheus endpoint, so we poll its JSON admin
@@ -33,7 +33,15 @@ targets:
     insecure_tls: true        # ob serves a self-signed cert at port+1 style TLS
     interval: 30s             # slower than the raw scrapes (it hits an API)
 
+  # TensorFold DeepSeek-V4.1-Flash (keyed LAN service on :8088). The bearer key
+  # lives on the spark box as ~/tfv41-api-key; mirror it into the env file.
+  - name: sparky-tensorfold
+    kind: prometheus
+    url: http://sparky.pourix.com:8088/metrics
+    api_key_env: TF_API_KEY
+    labels: {host: sparky, model: deepseek-v4.1-flash}
+
   # Any other engine that grows a /metrics later (sglang, vllm, ...) just add:
   # - name: sparky-sglang
   #   kind: prometheus
-  #   url: http://192.168.42.218:8004/metrics
+  #   url: http://sparky.pourix.com:8004/metrics

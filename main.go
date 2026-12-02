@@ -10,8 +10,33 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"time"
 )
+
+// debugMem prints heap size and series counts periodically when
+// LLMWATCH_DEBUG_MEM=1 (diagnostic only; no cost when unset).
+func debugMem(store *Store) {
+	if os.Getenv("LLMWATCH_DEBUG_MEM") != "1" {
+		return
+	}
+	go func() {
+		for range time.Tick(10 * time.Second) {
+			store.mu.RLock()
+			nSeries, nPoints := len(store.series), 0
+			for _, sr := range store.series {
+				nPoints += len(sr.ts)
+			}
+			store.mu.RUnlock()
+			runtime.GC()
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			log.Printf("mem: series=%d points=%d heap=%dMB sys=%dMB", nSeries, nPoints,
+				ms.HeapAlloc>>20, ms.Sys>>20)
+		}
+	}()
+}
 
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "path to config file")
@@ -23,6 +48,7 @@ func main() {
 	}
 
 	store := NewStore(cfg.Retention)
+	debugMem(store)
 
 	// Disk journal: replay history into memory, then keep writing through.
 	// A broken journal must never stop monitoring — degrade to memory-only.
@@ -38,6 +64,19 @@ func main() {
 			log.Printf("llmwatch: replayed %d samples from %s", n, cfg.DB)
 		}
 	}
+	// Re-bucket history once at startup, then hourly: 15 s inside the last
+	// hour, 1 min inside the last day, 5 min beyond. Without this a 30-day
+	// retention holds ~170k points per series.
+	store.Compact()
+	// The replay allocated a Sample per row (5.8M); give that garbage back to
+	// the OS now instead of waiting for the scavenger, otherwise RSS sits at
+	// the peak forever and looks like a leak.
+	debug.FreeOSMemory()
+	go func() {
+		for range time.Tick(30 * time.Minute) {
+			store.Compact()
+		}
+	}()
 
 	scheduler := NewScheduler(cfg, store)
 	scheduler.SetPersister(persister)

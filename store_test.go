@@ -11,8 +11,8 @@ func TestStoreAddAndSnapshot(t *testing.T) {
 	s := NewStore(Duration(time.Hour))
 	now := time.Now()
 	s.AddSeries("eng", []Sample{
-		{TS: now, Name: "vllm:num_requests_running", Labels: map[string]string{"model": "m1"}, Value: 3},
-		{TS: now, Name: "vllm:request_success_total", Labels: map[string]string{"reason": "stop"}, Value: 100},
+		{TSMs: now.UnixMilli(),  Name: "vllm:num_requests_running", Labels: map[string]string{"model": "m1"}, Value: 3},
+		{TSMs: now.UnixMilli(),  Name: "vllm:request_success_total", Labels: map[string]string{"reason": "stop"}, Value: 100},
 	})
 	snap := s.Snapshot("eng")
 	if len(snap["eng"]) != 2 {
@@ -28,8 +28,8 @@ func TestStoreAddAndSnapshot(t *testing.T) {
 func TestCounterRate(t *testing.T) {
 	s := NewStore(Duration(time.Hour))
 	base := time.Now().Add(-time.Minute)
-	s.AddSeries("eng", []Sample{{TS: base, Name: "x_total", Value: 10}})
-	s.AddSeries("eng", []Sample{{TS: base.Add(time.Minute), Name: "x_total", Value: 70}})
+	s.AddSeries("eng", []Sample{{TSMs: base.UnixMilli(),  Name: "x_total", Value: 10}})
+	s.AddSeries("eng", []Sample{{TSMs: base.Add(time.Minute).UnixMilli(),  Name: "x_total", Value: 70}})
 	snap := s.Snapshot("eng")
 	if len(snap["eng"]) != 1 {
 		t.Fatalf("want 1 series got %d", len(snap["eng"]))
@@ -42,8 +42,8 @@ func TestCounterRate(t *testing.T) {
 func TestStaleSeriesDropped(t *testing.T) {
 	s := NewStore(Duration(time.Hour))
 	now := time.Now()
-	s.AddSeries("eng", []Sample{{TS: now, Name: "gone", Value: 1}})
-	s.AddSeries("eng", []Sample{{TS: now.Add(time.Second), Name: "kept", Value: 2}})
+	s.AddSeries("eng", []Sample{{TSMs: now.UnixMilli(),  Name: "gone", Value: 1}})
+	s.AddSeries("eng", []Sample{{TSMs: now.Add(time.Second).UnixMilli(),  Name: "kept", Value: 2}})
 	snap := s.Snapshot("eng")
 	for _, sv := range snap["eng"] {
 		if sv.Name == "gone" {
@@ -58,8 +58,8 @@ func TestStaleSeriesDropped(t *testing.T) {
 func TestRetentionPrunes(t *testing.T) {
 	s := NewStore(Duration(50 * time.Millisecond))
 	old := time.Now().Add(-time.Hour)
-	s.AddSeries("eng", []Sample{{TS: old, Name: "a_total", Value: 1}})
-	s.AddSeries("eng", []Sample{{TS: time.Now(), Name: "a_total", Value: 2}})
+	s.AddSeries("eng", []Sample{{TSMs: old.UnixMilli(),  Name: "a_total", Value: 1}})
+	s.AddSeries("eng", []Sample{{TSMs: time.Now().UnixMilli(),  Name: "a_total", Value: 2}})
 	snap := s.Snapshot("eng")
 	if len(snap["eng"]) != 1 || snap["eng"][0].Last != 2 || len(snap["eng"][0].Values) != 1 {
 		t.Fatalf("expired sample not pruned: %+v", snap["eng"])
@@ -108,7 +108,7 @@ func TestGaugeDedup(t *testing.T) {
 	s := NewStore(Duration(time.Hour))
 	now := time.Now()
 	for i := 0; i < 5; i++ {
-		s.AddSeries("eng", []Sample{{TS: now.Add(time.Duration(i) * time.Second), Name: "gauge_x", Value: 7}})
+		s.AddSeries("eng", []Sample{{TSMs: now.Add(time.Duration(i) * time.Second).UnixMilli(),  Name: "gauge_x", Value: 7}})
 	}
 	snap := s.Snapshot("eng")
 	if len(snap["eng"]) != 1 || len(snap["eng"][0].Values) != 1 {
@@ -116,7 +116,7 @@ func TestGaugeDedup(t *testing.T) {
 	}
 	// a counter must keep every staircase point
 	for i := 0; i < 5; i++ {
-		s.AddSeries("eng", []Sample{{TS: now.Add(time.Duration(10+i) * time.Second), Name: "c_total", Value: float64(i)}})
+		s.AddSeries("eng", []Sample{{TSMs: now.Add(time.Duration(10+i) * time.Minute).UnixMilli(),  Name: "c_total", Value: float64(i)}})
 	}
 	snap = s.Snapshot("eng")
 	for _, sv := range snap["eng"] {
@@ -125,7 +125,7 @@ func TestGaugeDedup(t *testing.T) {
 		}
 	}
 	// gauge value change appends; distinct label sets are distinct series
-	s.AddSeries("eng", []Sample{{TS: now.Add(2 * time.Minute), Name: "gauge_x", Value: 8}})
+	s.AddSeries("eng", []Sample{{TSMs: now.Add(2 * time.Minute).UnixMilli(),  Name: "gauge_x", Value: 8}})
 	snap = s.Snapshot("eng")
 	for _, sv := range snap["eng"] {
 		if sv.Name == "gauge_x" && sv.Last == 8 {

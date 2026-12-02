@@ -292,7 +292,9 @@ function restoreScroll(a){
 
 async function tick(){
   try {
-    const r = await fetch('/api/state',{cache:'no-store'});
+    // ask only for the window on screen; the full 30-day history is far too
+    // big to serialize and parse every 5 s
+    const r = await fetch('/api/state?range='+Math.round(rangeMs/1000)+'s',{cache:'no-store'});
     lastState = await r.json();
     document.getElementById('clock').textContent =
       'updated '+new Date().toLocaleTimeString()+' · refresh '+(REFRESH_MS/1000)+'s';
@@ -368,7 +370,7 @@ for (const [lbl,ms] of RANGES){
   b.textContent=lbl; b.className = ms===rangeMs?'cur':'';
   b.onclick=()=>{ rangeMs=ms;
     for (const x of rangesEl.children) x.classList.remove('cur');
-    b.classList.add('cur'); render(); };
+    b.classList.add('cur'); tick(); };
   rangesEl.appendChild(b);
 }
 

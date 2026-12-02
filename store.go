@@ -7,13 +7,18 @@ import (
 	"time"
 )
 
-// Sample is one observation of one series at one instant.
+// Sample is one observation of one series at one instant, as produced by a
+// poller. The store does NOT keep one of these per point: it splits each batch
+// into per-series columns, because a per-point label map cost ~300 B and
+// dominated memory (1.6M points -> 733 MB heap).
 type Sample struct {
-	TS     time.Time         `json:"ts"`
-	Name   string            `json:"name"` // metric name, target prefix stripped where useful
+	TSMs   int64             `json:"ts_ms"`
+	Name   string            `json:"name"`
 	Labels map[string]string `json:"labels,omitempty"`
 	Value  float64           `json:"value"`
 }
+
+func (s Sample) TS() time.Time { return time.UnixMilli(s.TSMs) }
 
 // TargetState is the last scrape result for a target.
 type TargetState struct {
@@ -30,12 +35,27 @@ type TargetState struct {
 	Info map[string]string `json:"info,omitempty"`
 }
 
-// Store keeps a bounded ring of samples per (target, series key) and the last
-// state per target. Everything is in memory: retention hours, not history.
+// series is one stored time series in column form: labels are held once, and
+// the points are two flat arrays (8 B per point) instead of a struct per point.
+const (
+	maxPointsPerSeries = 20000
+	trimSlack          = 256
+)
+
+type series struct {
+	name      string
+	labels    map[string]string
+	ts        []int64
+	values    []float64
+	lastPrune int64 // unix ms of the last expiry sweep (see addSeriesLocked)
+}
+
+// Store keeps a bounded ring per (target, series key) and the last state per
+// target. Everything is in memory: retention hours, not history.
 type Store struct {
 	mu         sync.RWMutex
 	retention  time.Duration
-	series     map[string][]Sample // key: target|name|labels-canonical
+	series     map[string]*series // key: target|name|labels-canonical
 	states     map[string]*TargetState
 	introspect map[float64]int // bucket -> count of scrapes slower than bucket seconds
 }
@@ -43,7 +63,7 @@ type Store struct {
 func NewStore(retention Duration) *Store {
 	return &Store{
 		retention: retention.Duration(),
-		series:    map[string][]Sample{},
+		series:    map[string]*series{},
 		states:    map[string]*TargetState{},
 	}
 }
@@ -88,36 +108,97 @@ func (s *Store) LoadHistorical(target string, samples []Sample) {
 	s.addSeriesLocked(target, samples, true)
 }
 
+// Compact re-buckets every series by age: the last hour keeps every point
+// (15 s scrapes), the last day one per minute, everything older one per five
+// minutes. At 30-day retention that is ~10k points per series instead of 172k,
+// and counter rate math still works because it only uses window endpoints.
+// Run once after the journal replay and then hourly — NOT per appended batch.
+func (s *Store) Compact() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UnixMilli()
+	for _, sr := range s.series {
+		sr.compact(now)
+	}
+}
+
+// bucketMs is the downsampling width for a point of the given age.
+func bucketMs(ageMs int64) int64 {
+	switch {
+	case ageMs < int64(time.Hour/time.Millisecond):
+		return 15_000
+	case ageMs < int64(24*time.Hour/time.Millisecond):
+		return 60_000
+	default:
+		return 300_000
+	}
+}
+
+func (sr *series) compact(now int64) {
+	n := len(sr.ts)
+	if n == 0 {
+		return
+	}
+	ts := make([]int64, 0, n)
+	vals := make([]float64, 0, n)
+	var curBucket int64 = -1
+	for i := 0; i < n; i++ {
+		b := (now - sr.ts[i]) / bucketMs(now-sr.ts[i])
+		if b == curBucket {
+			// Same bucket: keep the newer point (last value wins).
+			ts[len(ts)-1] = sr.ts[i]
+			vals[len(vals)-1] = sr.values[i]
+			continue
+		}
+		curBucket = b
+		ts = append(ts, sr.ts[i])
+		vals = append(vals, sr.values[i])
+	}
+	sr.ts, sr.values = ts, vals
+}
+
 func (s *Store) addSeriesLocked(target string, samples []Sample, loading bool) {
-	cutoff := time.Now().Add(-s.retention)
+	cutoff := time.Now().Add(-s.retention).UnixMilli()
 	seen := map[string]bool{}
 	for _, sm := range samples {
 		key := seriesKey(target, sm.Name, sm.Labels)
 		seen[key] = true
-		arr := s.series[key]
-		// Gauges are instantaneous observations: re-reporting the same value
-		// every scrape adds no information and would grow unbounded over a
-		// long retention window. Counters (_total/_count/_sum/quantiles) are
-		// always kept — their per-second rate needs the full staircase.
-		if len(arr) > 0 && !isCounter(sm.Name) && arr[len(arr)-1].Value == sm.Value {
-			// Refresh the timestamp: the series is still alive, it just
-			// hasn't moved. The dashboard shows "last seen", not "last change".
-			arr[len(arr)-1].TS = sm.TS
-			arr[len(arr)-1].Labels = sm.Labels
-			continue
+		sr := s.series[key]
+		if sr == nil {
+			sr = &series{name: sm.Name, labels: sm.Labels}
+			s.series[key] = sr
 		}
-		// Append if newer than the tail; drop expired head.
-		if len(arr) > 0 && !sm.TS.After(arr[len(arr)-1].TS) {
-			continue
+		if n := len(sr.ts); n > 0 {
+			// Gauges are instantaneous observations: re-reporting the same
+			// value adds no information. Counters (_total/_count/_sum) always
+			// keep their staircase — rate math needs every point.
+			if !isCounter(sm.Name) && sr.values[n-1] == sm.Value {
+				sr.ts[n-1] = sm.TSMs // "last seen", not "last change"
+				continue
+			}
+			if sm.TSMs <= sr.ts[n-1] {
+				continue
+			}
 		}
-		arr = append(arr, sm)
-		for len(arr) > 0 && arr[0].TS.Before(cutoff) {
-			arr = arr[1:]
+		sr.ts = append(sr.ts, sm.TSMs)
+		sr.values = append(sr.values, sm.Value)
+		// Trim in batches, never per point: copying the arrays on every append
+		// is quadratic once a series is at its cap (that alone burned GBs
+		// during a 5.8M-point journal replay). A lag of up to 256 stale points
+		// per series is irrelevant next to a 20k cap.
+		if n := len(sr.ts); n > maxPointsPerSeries+trimSlack {
+			over := n - maxPointsPerSeries
+			sr.ts = append(make([]int64, 0, maxPointsPerSeries), sr.ts[over:]...)
+			sr.values = append(make([]float64, 0, maxPointsPerSeries), sr.values[over:]...)
+		} else if now := time.Now().UnixMilli(); now-sr.lastPrune > 60000 {
+			// Expiry sweep, at most once a minute per series. A re-headed
+			// slice keeps the evicted points reachable, so copy instead.
+			if drop := sort.Search(n, func(i int) bool { return sr.ts[i] >= cutoff }); drop > 0 {
+				sr.ts = append(make([]int64, 0, n-drop), sr.ts[drop:]...)
+				sr.values = append(make([]float64, 0, n-drop), sr.values[drop:]...)
+			}
+			sr.lastPrune = now
 		}
-		if len(arr) > 20000 { // hard cap per series
-			arr = arr[len(arr)-20000:]
-		}
-		s.series[key] = arr
 	}
 	// Drop series that vanished from the last scrape (engine restarted with a
 	// different label set) so stale lines don't haunt the dashboard. During a
@@ -161,8 +242,57 @@ type SeriesView struct {
 	PerSec float64           `json:"per_sec,omitempty"` // counter rate over the window
 }
 
-// Snapshot returns every series for a target (or all targets when target==""),
-// oldest→newest, plus a per-second rate for monotonically increasing counters.
+// Windowed returns series for a target (all targets when target=="") limited
+// to [from, to] in UnixMilli. Binary search + copy, so the dashboard never
+// needs to serialize the full history.
+func (s *Store) Windowed(target string, from, to int64) map[string][]SeriesView {
+	if now := time.Now().UnixMilli(); to > now {
+		to = now
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := map[string][]SeriesView{}
+	prefix := ""
+	if target != "" {
+		prefix = target + "|"
+	}
+	for key, sr := range s.series {
+		if prefix != "" && !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		n := len(sr.ts)
+		if n == 0 {
+			continue
+		}
+		tgt := key[:strings.IndexByte(key, '|')]
+		// Carry in the last point at or before `from` so the line reaches the
+		// left edge of the chart.
+		lo := sort.Search(n, func(i int) bool { return sr.ts[i] > from })
+		if lo > 0 {
+			lo--
+		}
+		hi := sort.Search(n, func(i int) bool { return sr.ts[i] > to })
+		if hi <= lo {
+			continue
+		}
+		view := SeriesView{
+			Name:   sr.name,
+			Labels: sr.labels,
+			Last:   sr.values[n-1],
+			LastTS: sr.ts[n-1],
+			TS:     append([]int64(nil), sr.ts[lo:hi]...),
+			Values: append([]float64(nil), sr.values[lo:hi]...),
+		}
+		if dt := view.TS[len(view.TS)-1] - view.TS[0]; dt > 0 && isCounter(sr.name) {
+			view.PerSec = (view.Values[len(view.Values)-1] - view.Values[0]) / (float64(dt) / 1000)
+		}
+		out[tgt] = append(out[tgt], view)
+	}
+	return out
+}
+
+// Snapshot returns every series (or every series of one target) with its full
+// history, oldest→newest, plus a per-second rate for monotonic counters.
 func (s *Store) Snapshot(target string) map[string][]SeriesView {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -171,30 +301,26 @@ func (s *Store) Snapshot(target string) map[string][]SeriesView {
 	if target != "" {
 		prefix = target + "|"
 	}
-	for key, arr := range s.series {
+	for key, sr := range s.series {
 		if prefix != "" && !strings.HasPrefix(key, prefix) {
 			continue
 		}
-		if len(arr) == 0 {
+		n := len(sr.ts)
+		if n == 0 {
 			continue
 		}
-		parts := strings.SplitN(key, "|", 3)
-		tgt, name := parts[0], parts[1]
-		view := SeriesView{Name: name, Last: arr[len(arr)-1].Value, LastTS: arr[len(arr)-1].TS.UnixMilli()}
-		if len(arr[len(arr)-1].Labels) > 0 {
-			view.Labels = arr[len(arr)-1].Labels
+		tgt := key[:strings.IndexByte(key, '|')]
+		view := SeriesView{
+			Name:   sr.name,
+			Labels: sr.labels,
+			Last:   sr.values[n-1],
+			LastTS: sr.ts[n-1],
+			TS:     append([]int64(nil), sr.ts...),
+			Values: append([]float64(nil), sr.values...),
 		}
-		view.TS = make([]int64, len(arr))
-		view.Values = make([]float64, len(arr))
-		for i, sm := range arr {
-			view.TS[i] = sm.TS.UnixMilli()
-			view.Values[i] = sm.Value
-		}
-		// Rate across the window when it looks like a counter.
-		if len(arr) >= 2 {
-			dt := arr[len(arr)-1].TS.Sub(arr[0].TS).Seconds()
-			dv := arr[len(arr)-1].Value - arr[0].Value
-			if dt > 0 && dv >= 0 && isCounter(name) {
+		if n >= 2 {
+			dt := float64(sr.ts[n-1]-sr.ts[0]) / 1000
+			if dv := sr.values[n-1] - sr.values[0]; dt > 0 && dv >= 0 && isCounter(sr.name) {
 				view.PerSec = dv / dt
 			}
 		}
@@ -210,6 +336,22 @@ func (s *Store) Snapshot(target string) map[string][]SeriesView {
 		})
 	}
 	return out
+}
+
+// isRateSeries marks the monotonic token/request counters whose full
+// staircase is needed on the dashboard. Everything else (histogram sums,
+// latency observations, gauges) is downsampled to one point per minute.
+func isRateSeries(name string) bool {
+	for _, suffix := range []string{
+		"tokens_total", "requests_total", "errors_total", "preemptions_total",
+		"drafted_total", "accepted_total", "hits_total", "queries_total",
+		"success_total", "drafts_total", "tokens_by_source_total",
+	} {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // isCounter decides whether a per-second rate is meaningful for a name.

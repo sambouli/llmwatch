@@ -104,6 +104,11 @@ func (s *Scheduler) scrape(t Target) {
 
 	st.DurationMs = time.Since(started).Milliseconds()
 	st.Series = len(samples)
+	// The remote engine exports colon-namespaced families (tensorfold:*,
+	// vllm:*). Sanitize them so downstream storage/export sees valid names.
+	for i := range samples {
+		samples[i].Name = sanitizeName(samples[i].Name)
+	}
 	if err != nil {
 		st.Up = false
 		st.Error = truncate(err.Error(), 300)
@@ -130,6 +135,13 @@ func (s *Scheduler) poll(t Target, st *TargetState) ([]Sample, error) {
 		return s.scrapeOB(t, st)
 	}
 	return nil, fmt.Errorf("unknown kind %q", t.Kind)
+}
+
+// sanitizeName keeps metric names expfmt-safe: [a-zA-Z_:][a-zA-Z0-9_:]*.
+// TensorFold exports colons (tensorfold:requests_total) which pass expfmt but
+// break naive downstream parsers, so they become underscores.
+func sanitizeName(n string) string {
+	return strings.ReplaceAll(n, ":", "_")
 }
 
 // ---------- prometheus ----------
@@ -159,7 +171,7 @@ func (s *Scheduler) scrapePrometheus(t Target, st *TargetState) ([]Sample, error
 	if err != nil {
 		return nil, fmt.Errorf("parse metrics: %w", err)
 	}
-	now := time.Now()
+	now := time.Now().UnixMilli()
 	var out []Sample
 	for name, fam := range families {
 		for _, m := range fam.GetMetric() {
@@ -172,7 +184,7 @@ func (s *Scheduler) scrapePrometheus(t Target, st *TargetState) ([]Sample, error
 				for k, v2 := range labels {
 					cp[k] = v2
 				}
-				out = append(out, Sample{TS: now, Name: name + suffix, Labels: cp, Value: v})
+				out = append(out, Sample{TSMs: now, Name: name + suffix, Labels: cp, Value: v})
 			}
 			switch fam.GetType() {
 			case dto.MetricType_UNTYPED, dto.MetricType_GAUGE, dto.MetricType_COUNTER:
@@ -217,7 +229,7 @@ func valueOf(m *dto.Metric) float64 {
 // /api/ps lists loaded ones with VRAM usage. We export those as gauges.
 func (s *Scheduler) scrapeOllama(t Target, st *TargetState) ([]Sample, error) {
 	base := strings.TrimRight(t.URL, "/")
-	now := time.Now()
+	now := time.Now().UnixMilli()
 	var out []Sample
 
 	var tags struct {
@@ -235,9 +247,9 @@ func (s *Scheduler) scrapeOllama(t Target, st *TargetState) ([]Sample, error) {
 	}
 	st.Info = map[string]string{"installed": strconv.Itoa(len(tags.Models))}
 	for _, m := range tags.Models {
-		out = append(out, Sample{TS: now, Name: "ollama_model_installed",
+		out = append(out, Sample{TSMs: now, Name: "ollama_model_installed",
 			Labels: map[string]string{"model": m.Name}, Value: 1})
-		out = append(out, Sample{TS: now, Name: "ollama_model_size_bytes",
+		out = append(out, Sample{TSMs: now, Name: "ollama_model_size_bytes",
 			Labels: map[string]string{"model": m.Name}, Value: float64(m.Size)})
 	}
 
@@ -258,11 +270,11 @@ func (s *Scheduler) scrapeOllama(t Target, st *TargetState) ([]Sample, error) {
 	} else {
 		loaded := []string{}
 		for _, m := range ps.Models {
-			out = append(out, Sample{TS: now, Name: "ollama_model_loaded",
+			out = append(out, Sample{TSMs: now, Name: "ollama_model_loaded",
 				Labels: map[string]string{"model": m.Name}, Value: 1})
-			out = append(out, Sample{TS: now, Name: "ollama_model_vram_bytes",
+			out = append(out, Sample{TSMs: now, Name: "ollama_model_vram_bytes",
 				Labels: map[string]string{"model": m.Name}, Value: m.VRAM})
-			out = append(out, Sample{TS: now, Name: "ollama_model_context_length",
+			out = append(out, Sample{TSMs: now, Name: "ollama_model_context_length",
 				Labels: map[string]string{"model": m.Name}, Value: float64(m.ContextLength)})
 			loaded = append(loaded, m.Name)
 		}
@@ -276,14 +288,14 @@ func (s *Scheduler) scrapeOllama(t Target, st *TargetState) ([]Sample, error) {
 // ob exposes no Prometheus surface; poll its JSON admin endpoints and re-export.
 func (s *Scheduler) scrapeOB(t Target, st *TargetState) ([]Sample, error) {
 	base := strings.TrimRight(t.URL, "/")
-	now := time.Now()
+	now := time.Now().UnixMilli()
 	var out []Sample
 
 	var health map[string]any
 	if err := s.getJSON(base+"/health", t, &health); err != nil {
 		return nil, err
 	}
-	out = append(out, Sample{TS: now, Name: "ob_up", Value: 1})
+	out = append(out, Sample{TSMs: now, Name: "ob_up", Value: 1})
 	st.Info = map[string]string{}
 	if v, ok := health["ok"].(bool); ok && v {
 		st.Info["status"] = "ok"
@@ -326,7 +338,7 @@ func (s *Scheduler) scrapeOB(t Target, st *TargetState) ([]Sample, error) {
 	}
 	g := func(name string, v *float64) {
 		if v != nil {
-			out = append(out, Sample{TS: now, Name: name, Value: *v})
+			out = append(out, Sample{TSMs: now, Name: name, Value: *v})
 		}
 	}
 	g("ob_requests_total", ptr(float64(stats.Totals.Requests)))
@@ -347,9 +359,9 @@ func (s *Scheduler) scrapeOB(t Target, st *TargetState) ([]Sample, error) {
 	for _, m := range stats.Models {
 		lbl := map[string]string{"model": m.Model, "provider": m.Provider}
 		out = append(out,
-			Sample{TS: now, Name: "ob_model_requests_total", Labels: lbl, Value: float64(m.Requests)},
-			Sample{TS: now, Name: "ob_model_cost_usd_total", Labels: lbl, Value: m.CostUSD},
-			Sample{TS: now, Name: "ob_model_errors_total", Labels: lbl, Value: float64(m.Errors)})
+			Sample{TSMs: now, Name: "ob_model_requests_total", Labels: lbl, Value: float64(m.Requests)},
+			Sample{TSMs: now, Name: "ob_model_cost_usd_total", Labels: lbl, Value: m.CostUSD},
+			Sample{TSMs: now, Name: "ob_model_errors_total", Labels: lbl, Value: float64(m.Errors)})
 	}
 
 	var spend struct {
@@ -366,17 +378,17 @@ func (s *Scheduler) scrapeOB(t Target, st *TargetState) ([]Sample, error) {
 	if err := s.getJSON(base+"/v1/spend", t, &spend); err == nil {
 		total := 0.0
 		for _, p := range spend.Providers {
-			out = append(out, Sample{TS: now, Name: "ob_provider_spend_usd",
+			out = append(out, Sample{TSMs: now, Name: "ob_provider_spend_usd",
 				Labels: map[string]string{"provider": p.Provider}, Value: p.SpentUSD})
 			total += p.SpentUSD
 			if p.Exhausted {
-				out = append(out, Sample{TS: now, Name: "ob_provider_budget_exhausted",
+				out = append(out, Sample{TSMs: now, Name: "ob_provider_budget_exhausted",
 					Labels: map[string]string{"provider": p.Provider}, Value: 1})
 			}
 		}
-		out = append(out, Sample{TS: now, Name: "ob_spend_usd_all_time", Value: total})
+		out = append(out, Sample{TSMs: now, Name: "ob_spend_usd_all_time", Value: total})
 		for _, m := range spend.Models {
-			out = append(out, Sample{TS: now, Name: "ob_model_spend_usd_all_time",
+			out = append(out, Sample{TSMs: now, Name: "ob_model_spend_usd_all_time",
 				Labels: map[string]string{"model": m.Model}, Value: m.SpentUSD})
 		}
 	}

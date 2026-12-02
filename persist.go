@@ -176,13 +176,13 @@ func (p *Persister) writeBatch(job persistJob) error {
 				return err
 			}
 			if id != 0 && last == sm.Value {
-				if _, err := upd.Exec(sm.TS.UnixMilli(), id); err != nil {
+				if _, err := upd.Exec(sm.TSMs, id); err != nil {
 					return err
 				}
 				continue
 			}
 		}
-		if _, err := ins.Exec(job.target, sm.Name, labels, sm.TS.UnixMilli(), sm.Value); err != nil {
+		if _, err := ins.Exec(job.target, sm.Name, labels, sm.TSMs, sm.Value); err != nil {
 			return err
 		}
 	}
@@ -221,7 +221,7 @@ func (p *Persister) Load(store *Store, retention time.Duration) (int, error) {
 			flush()
 			curTarget = target
 		}
-		cur = append(cur, Sample{TS: time.UnixMilli(tsMs), Name: name, Labels: parseLabels(labels), Value: value})
+		cur = append(cur, Sample{TSMs: tsMs, Name: name, Labels: parseLabels(labels), Value: value})
 	}
 	flush()
 	if err := rows.Err(); err != nil {

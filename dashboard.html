@@ -105,9 +105,12 @@ function fmtMs(ms){
   if (ms < 60000) return (ms/1000).toFixed(2)+' s';
   return (ms/60000).toFixed(1)+' min';
 }
+// Rates are always per second, whatever the window: a rate you have to
+// re-scale in your head when you switch from 1h to 7d is not comparable.
 function fmtRate(v, name){
-  const per = rangeMs > 3*3600e3 && /_total$/.test(name) ? '/min' : '/s';
-  return fmtNum(per==='/s' ? v : v*60) + per;
+  const a=Math.abs(v);
+  if (a!==0 && a<1) return v.toPrecision(3)+'/s';   // 0.0042/s stays readable
+  return fmtNum(v)+'/s';
 }
 // unit inference from metric name; first match wins
 const UNIT_RULES = [
@@ -125,7 +128,7 @@ function makeFormatter(name,kind){
   // duration series keep their second unit whatever the name says; a bucket
   // where no request finished has no mean duration, so it reads "no reqs"
   if (kind==='duration') return v => fmtMs(v*1000);
-  if (/_count$/.test(name)) return v => (Math.abs(v)<1e-9 ? 'no reqs' : fmtNum(v)+' req/s');
+  if (/_count$/.test(name)) return v => (Math.abs(v)<1e-9 ? 'no reqs' : fmtRate(v,name));
   for (const [re,f] of UNIT_RULES) if (re.test(name)) return v => f(v,name);
   return v => fmtNum(v);
 }
@@ -193,6 +196,9 @@ function drawChart(cv, seriesList, fmt){
     ctx.fillText('no data in range', padL, H/2); return; }
   if (lo===hi){ const pad=Math.max(Math.abs(lo)*0.1,1); lo-=pad; hi+=pad; }
   else { const padY=(hi-lo)*0.08; lo-=padY; hi+=padY; }
+  // A rate is never negative: padding a 0..spike window below zero wastes
+  // half the plot on a value that cannot exist (seen as -88.9/min).
+  if (lo < 0 && lo > -0.35*hi) lo = 0;
 
   const plotW = Math.max(1, W-padL-padR), plotH = Math.max(1, H-padT-padB);
   const X=ts=>padL+(ts-t0)/rangeMs*plotW;

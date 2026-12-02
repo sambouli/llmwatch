@@ -119,8 +119,9 @@ const UNIT_RULES = [
   [/(_bytes|size_bytes|vram_bytes)$/, (v,name) => fmtBytes(v)],
   [/usd$/,                          (v,name) => '$'+(Math.abs(v)<1 ? v.toPrecision(3) : v.toFixed(2))],
   [/_rate$/,                        (v,name) => (v*100).toFixed(1)+' %'],
-  [/usage_perc/,                    (v,name) => fmtNum(v)+' %'],
-  [/(_perc|_ratio|share)$/,         (v,name) => (v*100).toFixed(1)+' %'],
+  // _ratio/_perc carry a 0..1 fraction; _pct and _percent already are 0..100
+  [/(_percent|_pct)$/,               (v,name) => v.toFixed(1)+' %'],
+  [/(_perc|_ratio|share)$/,          (v,name) => (v*100).toFixed(1)+' %'],
   [/tok_per_sec/,                   (v,name) => fmtNum(v)+' tok/s'],
   [/(_total|_count)$/,              (v,name) => fmtRate(v,name)],
 ];
@@ -128,6 +129,8 @@ function makeFormatter(name,kind){
   // duration series keep their second unit whatever the name says; a bucket
   // where no request finished has no mean duration, so it reads "no reqs"
   if (kind==='duration') return v => fmtMs(v*1000);
+  // a size/count gauge is printed as its latest magnitude, never averaged
+  if (kind==='magnitude') return v => fmtNum(v);
   if (/_count$/.test(name)) return v => (Math.abs(v)<1e-9 ? 'no reqs' : fmtRate(v,name));
   for (const [re,f] of UNIT_RULES) if (re.test(name)) return v => f(v,name);
   return v => fmtNum(v);
@@ -185,17 +188,60 @@ function drawChart(cv, seriesList, fmt){
   for (const s of seriesList){
     if (s.hidden) continue;
     for (let i=0;i<s.ts.length;i++){
-      if (s.ts[i] < t0) continue;               // outside the window: not plotted
+      // Outside the window: not plotted — except a bucket sitting at the far
+      // right edge. Bucket starts lag real time by up to one bucket width,
+      // and a lone newest point would otherwise leave the chart empty.
+      if (s.ts[i] < t0) continue;
+      if (s.ts[i] > t1 + tickMs()) continue;
       const v=s.values[i];
       if (v===null||isNaN(v)) continue;
       any=true;
       if (v<lo) lo=v; if (v>hi) hi=v;
     }
   }
-  if (!any){ ctx.fillStyle='#8b949e'; ctx.font=(11*dpr)+'px monospace';
-    ctx.fillText('no data in range', padL, H/2); return; }
-  if (lo===hi){ const pad=Math.max(Math.abs(lo)*0.1,1); lo-=pad; hi+=pad; }
-  else { const padY=(hi-lo)*0.08; lo-=padY; hi+=padY; }
+  if (!any){
+    // The API buckets to ~60 points, so a 24 h window hands back ONE bucket;
+    // "no data" would be a lie about a value we know. Draw the single known
+    // point across the whole window instead.
+    const lone = [];
+    for (const s of seriesList){
+      if (s.hidden || !s.ts || !s.ts.length) continue;
+      const i = s.ts.length-1, v = s.values[i];
+      if (v===null || isNaN(v)) continue;
+      lone.push({v, ci:s.ci});
+    }
+    if (lone.length){
+      let lo=Infinity, hi=-Infinity;
+      for (const p of lone){ if (p.v<lo) lo=p.v; if (p.v>hi) hi=p.v; }
+      if (lo===hi){ const pad=Math.max(Math.abs(lo)*0.1,1); lo-=pad; hi+=pad; }
+      else { const padY=(hi-lo)*0.08; lo-=padY; hi+=padY; }
+      const plotW=Math.max(1,W-padL-padR), plotH=Math.max(1,H-padT-padB);
+      const Y=v=>H-padB-(v-lo)/(hi-lo)*plotH;
+      ctx.strokeStyle='#21262d'; ctx.lineWidth=1;
+      for (let i=0;i<=3;i++){ const y=Y(lo+(hi-lo)*i/3);
+        ctx.beginPath(); ctx.moveTo(padL,y); ctx.lineTo(W-padR,y); ctx.stroke();
+        ctx.fillStyle='#8b949e'; ctx.textAlign='right'; ctx.textBaseline='middle';
+        ctx.font=(10*dpr)+'px monospace'; ctx.fillText(fmt(lo+(hi-lo)*i/3), padL-6*dpr, y); }
+      lone.forEach(p=>{
+        ctx.strokeStyle=PALETTE[(p.ci!==undefined?p.ci:0)%PALETTE.length];
+        ctx.lineWidth=1.5*dpr;
+        ctx.beginPath(); ctx.moveTo(padL,Y(p.v)); ctx.lineTo(W-padR,Y(p.v)); ctx.stroke();
+      });
+      cv._plot = {t0, t1, lo, hi, padL, padR, padT, padB, W, H, x0:padL, x1:W-padR, y0:padT, y1:H-padB};
+      for (const s of seriesList) s.pts=[];
+      return;
+    }
+    const havePts = seriesList.some(s=>!s.hidden && s.ts && s.ts.length);
+    ctx.fillStyle='#8b949e'; ctx.font=(11*dpr)+'px monospace';
+    ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+    ctx.fillText(havePts ? 'no data in range' : 'waiting for data', padL, H/2);
+    return;
+  }
+  if (lo===hi){
+    // A budget is the same number for the whole window: a range chart of a
+    // constant is empty, not broken. Give it a flat band so the line shows.
+    const pad=Math.max(Math.abs(lo)*0.1,1); lo-=pad; hi+=pad;
+  } else { const padY=(hi-lo)*0.08; lo-=padY; hi+=padY; }
   // A rate is never negative: padding a 0..spike window below zero wastes
   // half the plot on a value that cannot exist (seen as -88.9/min).
   if (lo < 0 && lo > -0.35*hi) lo = 0;
@@ -230,6 +276,7 @@ function drawChart(cv, seriesList, fmt){
     if (s.hidden) continue;
     for (let i=0;i<s.ts.length;i++){
       if (s.ts[i] < t0) continue;
+      if (s.ts[i] > t1 + tickMs()) continue;
       const v=s.values[i]; if (v===null||isNaN(v)) continue;
       s.pts.push({x:X(s.ts[i]), y:Y(v), v});
     }
@@ -561,7 +608,9 @@ function renderBody(grid, target, arr, filter){
 }
 
 function kindLabel(kind){
-  return kind==='counter' ? 'rate' : kind==='duration' ? 'avg duration' : '';
+  return kind==='counter' ? 'rate'
+       : kind==='duration' ? 'avg duration'
+       : kind==='magnitude' ? 'latest' : '';
 }
 function esc(s){ return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 

@@ -171,6 +171,8 @@ func (s *Scheduler) poll(t Target, st *TargetState) ([]Sample, error) {
 		return s.scrapeOllama(t, st)
 	case KindOB:
 		return s.scrapeOB(t, st)
+	case KindHost:
+		return s.scrapeHost(t, st)
 	}
 	return nil, fmt.Errorf("unknown kind %q", t.Kind)
 }
@@ -447,6 +449,50 @@ func (s *Scheduler) scrapeOB(t Target, st *TargetState) ([]Sample, error) {
 }
 
 func ptr(f float64) *float64 { return &f }
+
+// ---------- host probes ----------
+
+// scrapeHost runs one shell command on a remote host over ssh and parses
+// `name=value` lines. Some quantities a dashboard needs are not metrics the
+// server can publish: how much of the KV spill budget is on disk is
+// filesystem state, and only the host can count it.
+func (s *Scheduler) scrapeHost(t Target, st *TargetState) ([]Sample, error) {
+	cmd := exec.Command("ssh",
+		"-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+		"-o", "StrictHostKeyChecking=accept-new",
+		"-i", s.cfg.SSHKey, t.Host, t.Probe)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("ssh %s: %w: %s", t.Host, err, truncate(stderr.String(), 200))
+	}
+	now := time.Now().UnixMilli()
+	var samples []Sample
+	for _, line := range strings.Split(string(out), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			continue
+		}
+		labels := map[string]string{}
+		for key, val := range t.HostLabel {
+			labels[key] = val
+		}
+		samples = append(samples, Sample{TSMs: now, Name: sanitizeName(k), Labels: labels, Value: f})
+	}
+	if len(samples) == 0 {
+		return nil, fmt.Errorf("ssh %s: probe printed no name=value lines", t.Host)
+	}
+	return samples, nil
+}
 
 // ---------- http plumbing ----------
 

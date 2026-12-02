@@ -278,11 +278,31 @@ func durationKind(name string) bool {
 	return ok || strings.HasSuffix(name, "_seconds_sum")
 }
 
+// magnitudeKind marks series whose value is a size or a count of tokens,
+// where a bucket mean is meaningless (a mean of 1 GiB and 0 reads 512 MiB).
+func magnitudeKind(name string) bool {
+	return strings.HasSuffix(name, "_bytes") || strings.HasSuffix(name, "_tokens") ||
+		strings.HasSuffix(name, "_gib")
+}
+
+// gaugeNamedTotal lists families that end in _total but are gauges: TensorFold
+// publishes prompt_tokens_total and generation_tokens_total as "of finished
+// requests", i.e. a monotonic-ish count that resets on restart, and a rate of
+// it is not what a human wants to read.
+var gaugeNamedTotal = map[string]bool{
+	"tensorfold_prompt_tokens_total":     true,
+	"tensorfold_generation_tokens_total": true,
+}
+
 // seriesKind labels the series for the dashboard.
 func seriesKind(name string) string {
 	switch {
+	case gaugeNamedTotal[name]:
+		return "magnitude"
 	case durationKind(name):
 		return "duration"
+	case magnitudeKind(name):
+		return "magnitude"
 	case isCounter(name):
 		return "counter"
 	}
@@ -396,6 +416,11 @@ func WindowedViews(in SnapshotWindow, target string, from, to int64) map[string]
 			case "counter":
 				view.TS, view.Values = ratioBuckets(sr.ts[lo:hi], sr.values[lo:hi],
 					nil, nil, width, b0, false)
+			case "magnitude":
+				// Size/count gauge: keep the bucket's largest value, not the
+				// mean. Averaging 1 GiB with 0 reads "512 MiB" for a disk that
+				// simply was not sampled yet.
+				view.TS, view.Values = maxBuckets(sr.ts[lo:hi], sr.values[lo:hi], width, b0)
 			default:
 				// Gauge: bucket mean. A sampled instantaneous value is a step
 				// function, so the mean over the bucket is the honest aggregate.
@@ -403,6 +428,11 @@ func WindowedViews(in SnapshotWindow, target string, from, to int64) map[string]
 			}
 			if len(view.Values) > 0 {
 				view.LastRate = view.Values[len(view.Values)-1]
+				if view.Kind == "gauge" || view.Kind == "magnitude" {
+					// A gauge's "now" is the newest observation, not the last
+					// bucket's mean: free RAM must not read as a 60 s average.
+					view.LastRate = view.Last
+				}
 				if view.Kind == "counter" {
 					// A counter whose newest point is past `to` (the live tail)
 					// has no in-window bucket for that point: report its newest
@@ -531,6 +561,30 @@ func countAt(cntTS []int64, cntVals []float64, t int64) float64 {
 // meanBuckets reduces a sampled gauge to one mean per bucket. A sampled
 // instantaneous value is a step function, so the mean over the bucket is the
 // honest aggregate; a bucket holding a single sample is that sample.
+// maxBuckets keeps the largest observation in each bucket: the honest
+// aggregate for a size or token count that only moves upward.
+func maxBuckets(ts []int64, vals []float64, width, b0 int64) ([]int64, []float64) {
+	outTS := make([]int64, 0, windowBuckets)
+	outVals := make([]float64, 0, windowBuckets)
+	if len(ts) == 0 {
+		return outTS, outVals
+	}
+	last := int64(-1)
+	for i, t := range ts {
+		b := bucketIndex(t, width)
+		if b != last {
+			outTS = append(outTS, b0+(b-b0)*width)
+			outVals = append(outVals, vals[i])
+			last = b
+			continue
+		}
+		if vals[i] > outVals[len(outVals)-1] {
+			outVals[len(outVals)-1] = vals[i]
+		}
+	}
+	return outTS, outVals
+}
+
 func meanBuckets(ts []int64, vals []float64, width, b0 int64) ([]int64, []float64) {
 	type acc struct {
 		sum  float64

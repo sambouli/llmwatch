@@ -17,6 +17,11 @@ const (
 	KindPrometheus TargetKind = "prometheus" // scrape a /metrics endpoint
 	KindOllama     TargetKind = "ollama"     // poll /api/tags + /api/ps
 	KindOB         TargetKind = "ob"         // poll OpenBrouter JSON admin API
+	// KindHost runs one `probe` shell command on the target host over ssh and
+	// reads `name=value` lines from it. It exists for numbers that a /metrics
+	// endpoint cannot honestly publish: disk usage of the KV spill directory
+	// is filesystem state, and only the host can measure it.
+	KindHost TargetKind = "host"
 )
 
 // Target is one monitored endpoint.
@@ -31,6 +36,13 @@ type Target struct {
 	// rewrites URL's host:port to the local end. Use it when the metrics port
 	// is only bound on the remote box (sparky's vLLM publishes nothing).
 	ViaSSH string `yaml:"via_ssh"`
+
+	// Host is the ssh alias for kind: host. Probe is a shell command that
+	// prints `name=value` (one per line); every value becomes a gauge series
+	// named after `name`. HostLabel is merged into the samples' labels.
+	Host      string            `yaml:"host"`
+	Probe     string            `yaml:"probe"`
+	HostLabel map[string]string `yaml:"host_labels"`
 
 	APIKeyEnv   string   `yaml:"api_key_env"`  // env var holding the bearer key
 	InsecureTLS bool     `yaml:"insecure_tls"` // trust self-signed certs
@@ -100,20 +112,31 @@ func LoadConfig(path string) (*Config, error) {
 	seen := map[string]bool{}
 	for i := range cfg.Targets {
 		t := &cfg.Targets[i]
-		if t.Name == "" || t.URL == "" {
-			return nil, fmt.Errorf("target %d: name and url are required", i)
+		if t.Name == "" {
+			return nil, fmt.Errorf("target %d: name is required", i)
+		}
+		if t.URL == "" && t.Kind != KindHost {
+			return nil, fmt.Errorf("target %d: url is required", i)
 		}
 		if seen[t.Name] {
 			return nil, fmt.Errorf("duplicate target name %q", t.Name)
 		}
 		seen[t.Name] = true
 		switch t.Kind {
-		case KindPrometheus, KindOllama, KindOB:
+		case KindPrometheus, KindOllama, KindOB, KindHost:
 		default:
 			return nil, fmt.Errorf("target %q: unknown kind %q", t.Name, t.Kind)
 		}
-		if _, err := filepath.Abs(t.URL); err != nil {
-			return nil, err
+		if t.Kind == KindHost && t.Host == "" {
+			return nil, fmt.Errorf("target %q: kind host needs a host", t.Name)
+		}
+		if t.Kind == KindHost && t.Probe == "" {
+			return nil, fmt.Errorf("target %q: kind host needs a probe", t.Name)
+		}
+		if t.URL != "" {
+			if _, err := filepath.Abs(t.URL); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if len(cfg.Targets) == 0 {

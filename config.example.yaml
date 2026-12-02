@@ -43,6 +43,15 @@ targets:
     api_key_env: TF_API_KEY
     labels: {host: sparky, model: deepseek-v4.1-flash}
 
+  # A probe for numbers no /metrics endpoint can honestly publish (disk usage
+  # of the KV spill folder). Runs one shell command over ssh; every `name=value`
+  # line it prints becomes a gauge series.
+  - name: sparky-spill
+    kind: host
+    host: sparky
+    probe: 'sh ~/tfv41-spill-probe.sh'
+    labels: {host: sparky}
+
   # Any other engine that grows a /metrics later (sglang, vllm, ...) just add:
   # - name: sparky-sglang
   #   kind: prometheus

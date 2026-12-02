@@ -298,109 +298,147 @@ func seriesKind(name string) string {
 // instantaneous quantity a human can read, and the y-axis never drifts
 // upward on refresh the way a cumulative counter does.
 func (s *Store) Windowed(target string, from, to int64) map[string][]SeriesView {
+	in := SnapshotWindow{}
+	s.mu.RLock()
+	for key, sr := range s.series {
+		tgt := key[:strings.IndexByte(key, '|')]
+		if target != "" && tgt != target {
+			continue
+		}
+		if len(sr.ts) == 0 {
+			continue
+		}
+		in[tgt] = append(in[tgt], &windowSeries{
+			name: sr.name, labels: sr.labels,
+			ts: sr.ts, values: sr.values,
+		})
+	}
+	s.mu.RUnlock()
+	return WindowedViews(in, target, from, to)
+}
+
+// SnapshotWindow is one target's series as raw columns, either live from the
+// Store or read back from the journal for a long window.
+type SnapshotWindow map[string][]*windowSeries
+
+type windowSeries struct {
+	name   string
+	labels map[string]string
+	ts     []int64
+	values []float64
+}
+
+// WindowedViews turns raw series columns into the dashboard's aggregates:
+// ~60 buckets per series, counters as Δ/Δt, histogram _sum/_count pairs as the
+// bucket's mean duration, gauges as the bucket mean. Long windows are read
+// from disk this way; the memory store and the journal share the code so the
+// two paths cannot drift.
+func WindowedViews(in SnapshotWindow, target string, from, to int64) map[string][]SeriesView {
 	if now := time.Now().UnixMilli(); to > now {
 		to = now
 	}
 	if to <= from {
 		return map[string][]SeriesView{}
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	out := map[string][]SeriesView{}
-	prefix := ""
-	if target != "" {
-		prefix = target + "|"
-	}
 	// Buckets are aligned to absolute time (ts/width), not to the window
 	// start: an instant always lands in the same bucket, and the timestamps
 	// the client is given are the bucket starts, so the line does not creep
 	// on refresh. Snap the width to a human duration first, otherwise the
 	// 1-2% drift of a raw division keeps re-cutting every edge.
-	width := snapBucketMs((to - from) / windowBuckets)
-	if width < 8 {
-		// Very short windows: never bucket finer than one scrape interval,
-		// otherwise consecutive scrapes collapse into one bucket.
-		width = 8
-	}
+	width := bucketWidthMs(from, to)
 	b0 := bucketIndex(from, width)
-	for key, sr := range s.series {
-		if prefix != "" && !strings.HasPrefix(key, prefix) {
+	for tgt, list := range in {
+		if target != "" && tgt != target {
 			continue
 		}
-		n := len(sr.ts)
-		if n == 0 {
-			continue
+		index := make(map[string]*windowSeries, len(list))
+		for _, sr := range list {
+			index[seriesKey(tgt, sr.name, sr.labels)] = sr
 		}
-		tgt := key[:strings.IndexByte(key, '|')]
-		// Carry in the last point at or before `from` so a counter's first
-		// bucket still has a left edge to difference against.
-		lo := sort.Search(n, func(i int) bool { return sr.ts[i] > from })
-		if lo > 0 {
-			lo--
-		}
-		hi := sort.Search(n, func(i int) bool { return sr.ts[i] > to })
-		if hi <= lo {
-			continue
-		}
-		view := SeriesView{
-			Name:   sr.name,
-			Labels: sr.labels,
-			Last:   sr.values[n-1],
-			LastTS: sr.ts[n-1],
-			Kind:   seriesKind(sr.name),
-		}
-		switch view.Kind {
-		case "duration":
-			// Mean duration per bucket: (Σ_sum/Σ_count) over the bucket. Both
-			// halves are monotonic, so the pair is a proper ratio — sum alone
-			// is a number nobody can read.
-			cntName, ok := durationPair[sr.name]
-			if !ok {
-				cntName = strings.TrimSuffix(sr.name, "_sum") + "_count"
-			}
-			cnt, ok := s.series[seriesKey(tgt, cntName, sr.labels)]
-			if !ok || len(cnt.ts) == 0 {
+		for _, sr := range list {
+			n := len(sr.ts)
+			if n == 0 {
 				continue
 			}
-			ts, vals := ratioBuckets(sr.ts[lo:hi], sr.values[lo:hi], cnt.ts, cnt.values, width, b0, true)
-			view.TS, view.Values = ts, vals
-		case "counter":
-			ts, vals := ratioBuckets(sr.ts[lo:hi], sr.values[lo:hi], nil, nil, width, b0, false)
-			view.TS, view.Values = ts, vals
-		default:
-			// Gauge: bucket mean. A sampled instantaneous value is a step
-			// function, so the mean over the bucket is the honest aggregate.
-			ts, vals := meanBuckets(sr.ts[lo:hi], sr.values[lo:hi], width, b0)
-			view.TS, view.Values = ts, vals
-		}
-		if len(view.Values) > 0 {
-			view.LastRate = view.Values[len(view.Values)-1]
-			if view.Kind == "counter" {
-				// A counter that has already been scraped before this window
-				// but not inside it (engine restarted, target came back) has
-				// no in-window bucket: report its newest observed delta
-				// rather than the last bucket of the window, which would be 0.
-				tail := sr.ts[n-1]
-				if tail > to && n > 1 && sr.ts[n-2] > 0 {
-					dt := float64(tail-sr.ts[n-2]) / 1000
-					if dt > 0 {
-						dv := sr.values[n-1] - sr.values[n-2]
-						if dv < 0 {
-							dv = sr.values[n-1]
+			// Carry in the last point at or before `from` so a counter's first
+			// bucket still has a left edge to difference against.
+			lo := sort.Search(n, func(i int) bool { return sr.ts[i] > from })
+			if lo > 0 {
+				lo--
+			}
+			hi := sort.Search(n, func(i int) bool { return sr.ts[i] > to })
+			if hi <= lo {
+				continue
+			}
+			view := SeriesView{
+				Name:   sr.name,
+				Labels: sr.labels,
+				Last:   sr.values[n-1],
+				LastTS: sr.ts[n-1],
+				Kind:   seriesKind(sr.name),
+			}
+			switch view.Kind {
+			case "duration":
+				// Mean duration per bucket: (Σ_sum/Σ_count) over the bucket.
+				// Both halves are monotonic, so the pair is a proper ratio —
+				// sum alone is a number nobody can read.
+				cntName, ok := durationPair[sr.name]
+				if !ok {
+					cntName = strings.TrimSuffix(sr.name, "_sum") + "_count"
+				}
+				cnt := index[seriesKey(tgt, cntName, sr.labels)]
+				if cnt == nil || len(cnt.ts) == 0 {
+					continue
+				}
+				view.TS, view.Values = ratioBuckets(sr.ts[lo:hi], sr.values[lo:hi],
+					cnt.ts, cnt.values, width, b0, true)
+			case "counter":
+				view.TS, view.Values = ratioBuckets(sr.ts[lo:hi], sr.values[lo:hi],
+					nil, nil, width, b0, false)
+			default:
+				// Gauge: bucket mean. A sampled instantaneous value is a step
+				// function, so the mean over the bucket is the honest aggregate.
+				view.TS, view.Values = meanBuckets(sr.ts[lo:hi], sr.values[lo:hi], width, b0)
+			}
+			if len(view.Values) > 0 {
+				view.LastRate = view.Values[len(view.Values)-1]
+				if view.Kind == "counter" {
+					// A counter whose newest point is past `to` (the live tail)
+					// has no in-window bucket for that point: report its newest
+					// observed delta rather than the window's last bucket.
+					tail := sr.ts[n-1]
+					if tail > to && n > 1 {
+						if dt := float64(tail-sr.ts[n-2]) / 1000; dt > 0 {
+							dv := sr.values[n-1] - sr.values[n-2]
+							if dv < 0 {
+								dv = sr.values[n-1]
+							}
+							view.LastRate = dv / dt
 						}
-						view.LastRate = dv / dt
+					}
+					if len(view.Values) > 1 {
+						view.PerSec = view.LastRate
 					}
 				}
-				if len(view.Values) > 1 {
-					view.PerSec = view.LastRate
-				}
 			}
+			out[tgt] = append(out[tgt], view)
 		}
-		// A counter whose newest point predates the newest bucket (restarted
-		// engine, stopped target) still reports its last rate.
-		out[tgt] = append(out[tgt], view)
 	}
 	return out
+}
+
+// bucketWidthMs is the width every series is aggregated at for [from, to]:
+// about windowBuckets points, snapped to a human duration (2s…12h) so bucket
+// edges stay put across scrapes and across the range buttons. Short windows
+// never bucket finer than one scrape interval, otherwise consecutive scrapes
+// collapse into one bucket.
+func bucketWidthMs(from, to int64) int64 {
+	w := snapBucketMs((to - from) / windowBuckets)
+	if w < 8 {
+		w = 8000
+	}
+	return w
 }
 
 // snapBucketMs rounds a raw bucket width to a standard duration so bucket

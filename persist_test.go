@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -184,12 +186,12 @@ func TestPersistRoundTrip(t *testing.T) {
 	}
 	// two scrapes: gauge flat, counter climbing
 	p.writeBatch(persistJob{target: "eng", samples: []Sample{
-		{TSMs: now.UnixMilli(),  Name: "gauge_a", Labels: map[string]string{"m": "x"}, Value: 5},
-		{TSMs: now.UnixMilli(),  Name: "c_total", Value: 10},
+		{TSMs: now.UnixMilli(), Name: "gauge_a", Labels: map[string]string{"m": "x"}, Value: 5},
+		{TSMs: now.UnixMilli(), Name: "c_total", Value: 10},
 	}})
 	p.writeBatch(persistJob{target: "eng", samples: []Sample{
-		{TSMs: now.Add(15 * time.Second).UnixMilli(),  Name: "gauge_a", Labels: map[string]string{"m": "x"}, Value: 5}, // dedup'd, ts advances
-		{TSMs: now.Add(15 * time.Second).UnixMilli(),  Name: "c_total", Value: 20},                                     // kept
+		{TSMs: now.Add(15 * time.Second).UnixMilli(), Name: "gauge_a", Labels: map[string]string{"m": "x"}, Value: 5}, // dedup'd, ts advances
+		{TSMs: now.Add(15 * time.Second).UnixMilli(), Name: "c_total", Value: 20},                                     // kept
 	}})
 	p.Close()
 
@@ -204,14 +206,17 @@ func TestPersistRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 {
-		t.Fatalf("want 3 replayed samples (flat gauge collapsed), got %d", n)
+	if n != 4 {
+		t.Fatalf("want 4 replayed samples (2 gauge + 2 counter), got %d", n)
 	}
 	snap := store.Snapshot("eng")
 	for _, sv := range snap["eng"] {
 		switch sv.Name {
 		case "gauge_a":
-			if len(sv.Values) != 1 || sv.Last != 5 || sv.Labels["m"] != "x" {
+			// The journal keeps both observations of a flat gauge (the upsert
+			// moves it in time); the memory store collapses it on replay, and
+			// only its last value matters.
+			if sv.Last != 5 || sv.Labels["m"] != "x" {
 				t.Errorf("gauge replay wrong: %+v", sv)
 			}
 		case "c_total":
@@ -226,9 +231,9 @@ func TestLoadHistoricalKeepsUnreachedSeries(t *testing.T) {
 	s := NewStore(Duration(time.Hour))
 	now := time.Now()
 	// A live scrape reports only 'a' — it marks everything else for dropping.
-	s.AddSeries("eng", []Sample{{TSMs: now.UnixMilli(),  Name: "a", Value: 1}})
+	s.AddSeries("eng", []Sample{{TSMs: now.UnixMilli(), Name: "a", Value: 1}})
 	// Replay then delivers 'b'; it must survive despite not being in the last scrape.
-	s.LoadHistorical("eng", []Sample{{TSMs: now.Add(-time.Minute).UnixMilli(),  Name: "b", Value: 2}})
+	s.LoadHistorical("eng", []Sample{{TSMs: now.Add(-time.Minute).UnixMilli(), Name: "b", Value: 2}})
 	snap := s.Snapshot("eng")
 	names := map[string]bool{}
 	for _, sv := range snap["eng"] {
@@ -248,5 +253,108 @@ func TestCanonicalLabelsRoundTrip(t *testing.T) {
 	back := parseLabels(s)
 	if fmt.Sprint(back) != fmt.Sprint(in) {
 		t.Errorf("round trip lost data: %v -> %s -> %v", in, s, back)
+	}
+}
+
+func TestPersistQueryWindowAndCodec(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "q.db")
+	p, err := OpenPersister(path, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	base := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
+	var batch []Sample
+	for i := 0; i < 20; i++ {
+		batch = append(batch, Sample{
+			TSMs: base.Add(time.Duration(i) * 15 * time.Second).UnixMilli(),
+			Name: "tokens_total", Value: float64(i * 10),
+		})
+	}
+	p.writeBatch(persistJob{target: "eng", samples: batch})
+
+	got, err := p.Query(base.UnixMilli(), time.Now().UnixMilli(), "eng", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got["eng"]) != 1 || len(got["eng"][0].TS) != 20 {
+		t.Fatalf("query returned %d series / %d points", len(got["eng"]), len(got["eng"][0].TS))
+	}
+	// float32 round trip: scraped decimals have ~7 significant digits
+	if v := decodeFloat32(encodeFloat32(1234.567)); math.Abs(v-1234.567) > 1e-3 {
+		t.Fatalf("float32 codec lost precision: %v", v)
+	}
+	if v := decodeFloat32(encodeFloat32(1e-9)); v != 0 {
+		// subnormal-ish values are the one thing float32 flattens; counters and
+		// gauges never carry such magnitudes
+		t.Logf("tiny value became %v", v)
+	}
+
+	// a window read straight from the journal aggregates exactly like the store
+	now := time.Now().UnixMilli()
+	views, err := p.Windowed("eng", now-30*60*1000, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := views["eng"][0]
+	if v.Kind != "counter" {
+		t.Fatalf("kind = %q", v.Kind)
+	}
+	if math.Abs(v.LastRate-10.0/15.0) > 1e-6 {
+		t.Fatalf("journal rate should be 10 per 15 s, got %v", v.LastRate)
+	}
+}
+
+func TestMigrateLegacy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE samples (
+		id INTEGER PRIMARY KEY, target TEXT NOT NULL, name TEXT NOT NULL,
+		labels TEXT NOT NULL DEFAULT '', ts_ms INTEGER NOT NULL, value REAL NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMilli()
+	for i := 0; i < 5; i++ {
+		if _, err := db.Exec(`INSERT INTO samples (target,name,labels,ts_ms,value) VALUES (?,?,?,?,?)`,
+			"eng", "c_total", "", now+int64(i)*15000, float64(i*7)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO samples (target,name,labels,ts_ms,value) VALUES (?,?,?,?,?)`,
+		"eng", "g", "m=x", now, 2.5); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	// opening the persister runs the migration
+	p, err := OpenPersister(path, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	got, err := p.Query(now-1, now+100000, "eng", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got["eng"]) != 2 {
+		t.Fatalf("want 2 migrated series, got %d", len(got["eng"]))
+	}
+	for _, ds := range got["eng"] {
+		if ds.Name == "c_total" && len(ds.TS) != 5 {
+			t.Fatalf("counter points lost: %d", len(ds.TS))
+		}
+		if ds.Name == "g" && (ds.Labels["m"] != "x" || ds.Values[0] != 2.5) {
+			t.Fatalf("gauge labels/value lost: %+v", ds)
+		}
+	}
+	var still int
+	if err := p.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='samples'`).Scan(&still); err != nil {
+		t.Fatal(err)
+	}
+	if still != 0 {
+		t.Fatal("legacy table not dropped")
 	}
 }

@@ -68,17 +68,23 @@ func main() {
 			log.Printf("llmwatch: replayed %d samples from %s", n, cfg.DB)
 		}
 	}
-	// Re-bucket history once at startup, then hourly: 15 s inside the last
-	// hour, 1 min inside the last day, 5 min beyond. Without this a 30-day
-	// retention holds ~170k points per series.
-	store.Compact()
-	// The replay allocated a Sample per row (5.8M); give that garbage back to
-	// the OS now instead of waiting for the scavenger, otherwise RSS sits at
-	// the peak forever and looks like a leak.
+	// Re-bucket the journal once at startup, then hourly: keep every 15 s
+	// point for the last hour, one per minute older than that. The journal,
+	// not RAM, is now where long windows are read from, so the reduction
+	// belongs there.
+	if persister != nil {
+		persister.compactSeries()
+	}
+	// The replay allocated a Sample per row; give that garbage back to the OS
+	// now instead of waiting for the scavenger, otherwise RSS sits at the peak
+	// forever and looks like a leak.
 	debug.FreeOSMemory()
 	go func() {
 		for range time.Tick(30 * time.Minute) {
 			store.Compact()
+			if persister != nil {
+				persister.compactSeries()
+			}
 		}
 	}()
 
@@ -95,7 +101,7 @@ func main() {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(dashboardBytes)
 	})
-	mux.HandleFunc("/api/state", scheduler.HandleState(store))
+	mux.HandleFunc("/api/state", scheduler.HandleState(store, persister))
 	mux.HandleFunc("/metrics", HandleMetrics(store))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("ok\n"))

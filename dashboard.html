@@ -399,7 +399,17 @@ function render(){
   }
   // stale sections for targets that disappeared from config
   for (const [n,s] of existing) if (!names.includes(n)) s.remove();
+  // The placeholder is a sibling of #engines: clear it once anything renders,
+  // otherwise it keeps saying "waiting for first scrape" above real data.
+  const ph=wrap.parentElement.querySelector('.empty');
+  if (ph) ph.remove();
   if (!wrap.querySelector('section.engine')) wrap.innerHTML='<div class="empty">no targets</div>';
+  else {
+    // a render that replaced the container (first load, target reset) must
+    // not leave a stale "waiting" node behind
+    const stale=wrap.parentElement.querySelector(':scope > .empty');
+    if (stale) stale.remove();
+  }
   restoreScroll(anchor);
 }
 

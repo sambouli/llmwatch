@@ -200,7 +200,7 @@ func TestPersistRoundTrip(t *testing.T) {
 	}
 	defer p2.Close()
 	store := NewStore(retention)
-	n, err := p2.Load(store, retention.Duration())
+	n, err := p2.Load(store, time.Now().Add(-retention.Duration()))
 	if err != nil {
 		t.Fatal(err)
 	}

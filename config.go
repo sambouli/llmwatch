@@ -44,7 +44,12 @@ type Config struct {
 	Retention      Duration `yaml:"retention"`
 	SSHKey         string   `yaml:"ssh_key"`
 	DB             string   `yaml:"db"` // SQLite journal path ("" = llmwatch.db)
-	Targets        []Target `yaml:"targets"`
+	// HistorySince: journal rows before this instant are not replayed into
+	// memory at startup (RFC3339, or "YYYY-MM-DD"). Empty = replay everything
+	// within retention. Set it after a restart is found to choke on an
+	// oversized replay; the rows stay on disk.
+	HistorySince time.Time `yaml:"history_since"`
+	Targets      []Target  `yaml:"targets"`
 }
 
 // Duration un/marshals Go duration strings ("15s", "1m").

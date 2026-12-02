@@ -191,8 +191,8 @@ func (p *Persister) writeBatch(job persistJob) error {
 
 // Load warms the in-memory store from the journal (samples within retention,
 // oldest first). Called once at startup before scrapers start.
-func (p *Persister) Load(store *Store, retention time.Duration) (int, error) {
-	cutoff := time.Now().Add(-retention).UnixMilli()
+func (p *Persister) Load(store *Store, since time.Time) (int, error) {
+	cutoff := since.UnixMilli()
 	rows, err := p.db.Query(`SELECT target, name, labels, ts_ms, value FROM samples
 		WHERE ts_ms >= ? ORDER BY target, name, labels, ts_ms`, cutoff)
 	if err != nil {

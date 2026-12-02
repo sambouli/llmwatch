@@ -58,7 +58,11 @@ func main() {
 	} else {
 		persister = p
 		defer p.Close()
-		if n, err := p.Load(store, cfg.Retention.Duration()); err != nil {
+		since := cfg.HistorySince
+		if since.IsZero() {
+			since = time.Now().Add(-cfg.Retention.Duration())
+		}
+		if n, err := p.Load(store, since); err != nil {
 			log.Printf("llmwatch: journal replay partial (%v), %d samples loaded", err, n)
 		} else {
 			log.Printf("llmwatch: replayed %d samples from %s", n, cfg.DB)

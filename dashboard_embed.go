@@ -1,22 +1,21 @@
 package main
 
 import (
-	"embed"
 	_ "embed"
+	"net/http"
 )
 
-// dashboardHTML is the single-page UI, served at /.
+// The dashboard is served straight from the binary: one HTML page plus the
+// logic script it loads.
 //
 //go:embed dashboard.html
-var dashboardHTML embed.FS
-
-func init() {
-	// unwrap the embedded FS to raw bytes
-	b, err := dashboardHTML.ReadFile("dashboard.html")
-	if err != nil {
-		panic(err)
-	}
-	dashboardBytes = b
-}
-
 var dashboardBytes []byte
+
+//go:embed dashboard.js
+var dashboardJS []byte
+
+func serveDashboardJS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Write(dashboardJS)
+}

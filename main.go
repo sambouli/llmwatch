@@ -101,6 +101,7 @@ func main() {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(dashboardBytes)
 	})
+	mux.HandleFunc("/dashboard.js", serveDashboardJS)
 	mux.HandleFunc("/api/state", scheduler.HandleState(store, persister))
 	mux.HandleFunc("/metrics", HandleMetrics(store))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
